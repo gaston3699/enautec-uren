@@ -1503,6 +1503,9 @@ export class Admin {
     let gs = null;
     let gsErr = '';
     if (google) { try { gs = await this.ctx.googleStatus(); } catch (e) { gsErr = e.message; } }
+    let ms = null;
+    let msErr = '';
+    if (this.ctx.storage !== 'test') { try { ms = await this.ctx.msStatus(); } catch (e) { msErr = e.message; } }
     const since = (c) => (c?.connectedAt ? ` · sinds ${new Date(c.connectedAt).toLocaleDateString('nl-BE')}` : '');
     // zoals Instellingen op de iPhone: lijst met rijen, tik = subpagina met terugknop
     const page = this.setPage ?? '';
@@ -1528,6 +1531,7 @@ export class Admin {
         ], { header: 'Personeel' })}
         ${iosGroup([
           google ? iosRow({ icon: '☁', color: '#34c759', label: 'Google Drive', value: esc(gs?.A?.email ?? (gs ? 'niet gekoppeld' : '')), act: 'page:google' }) : '',
+          this.ctx.storage !== 'test' ? iosRow({ icon: '☁', color: '#0078d4', label: 'OneDrive', value: esc(ms?.M?.email ?? (ms ? 'niet gekoppeld' : '')), act: 'page:onedrive' }) : '',
           iosRow({ icon: '🛰', color: '#007aff', label: 'Verzamelserver', value: esc(host), act: 'page:server' }),
         ], { header: 'Verbindingen' })}
         ${iosGroup([
@@ -1538,7 +1542,7 @@ export class Admin {
       view.querySelectorAll('[data-act^="page:"]').forEach((b) => b.onclick = () => { this.setPage = b.dataset.act.slice(5); this.settings(view); });
       return;
     }
-    const titles = { google: 'Google Drive', server: 'Verzamelserver', rules: 'Regels', pin: 'Beheer-pincode', loxone: 'Loxone' };
+    const titles = { google: 'Google Drive', onedrive: 'OneDrive', server: 'Verzamelserver', rules: 'Regels', pin: 'Beheer-pincode', loxone: 'Loxone' };
     const show = (k) => page === k;
     view.innerHTML = `<button type="button" class="ios-back" data-act="setback"><span aria-hidden="true">‹</span> Instellingen</button>
     <h1 class="page-title">${titles[page] ?? ''}</h1>
@@ -1549,6 +1553,15 @@ export class Admin {
       ${gs?.A ? `<p>✔ Gekoppeld met <b>${esc(gs.A.email ?? 'Google-account')}</b>${since(gs.A)}</p>` : gs ? '<p class="warn-text">Nog niet gekoppeld.</p>' : ''}
       <div class="row">${gs?.configured ? `<button class="primary" data-act="gconnect">${gs.A ? 'Opnieuw koppelen' : 'Koppelen met Google Drive'}</button>` : ''}
         ${gs?.A ? '<button class="link danger" data-act="gdisconnect">Ontkoppelen</button>' : ''}</div>
+    </section>` : ''}
+    ${show('onedrive') ? `<section class="card">
+      <h2>OneDrive (Microsoft 365)${info('Zakelijk Microsoft-account. De verzamelserver bewaart de koppeling en kan zo bestanden uitwisselen tussen Google Drive en OneDrive. Google Drive blijft de opslag van de app.')}</h2>
+      ${msErr ? `<div class="error">${esc(msErr)}</div>` : ''}
+      ${ms && !ms.configured ? '<div class="notice">Microsoft is nog niet ingesteld op de server (MS_CLIENT_ID / MS_CLIENT_SECRET). Zie HANDLEIDING.md.</div>' : ''}
+      ${ms?.M ? `<p>✔ Gekoppeld met <b>${esc(ms.M.email ?? 'Microsoft-account')}</b>${since(ms.M)}</p>` : ms ? '<p class="warn-text">Nog niet gekoppeld.</p>' : ''}
+      <div class="row">${ms?.configured ? `<button class="primary" data-act="msconnect">${ms.M ? 'Opnieuw koppelen' : 'Koppelen met OneDrive'}</button>` : ''}
+        ${ms?.M ? '<button type="button" class="secondary" data-act="mstest">Verbinding testen</button><button class="link danger" data-act="msdisconnect">Ontkoppelen</button>' : ''}</div>
+      <div id="msOut"></div>
     </section>` : ''}
     ${show('server') ? `<section class="card">
       <h2>Verzamelserver (Cloudflare)${info(`De server ontvangt de gsm-locaties (OwnTracks) en de badges (Loxone)${google ? ' en bewaart de koppeling met Google Drive' : ''}. Het adres en de beheersleutel worden enkel op dit toestel bewaard; werknemers krijgen het adres via hun koppellink.`)}</h2>
@@ -1596,6 +1609,21 @@ export class Admin {
       if (!confirm('Google Drive ontkoppelen? Niemand kan dan nog uren bewaren tot je opnieuw koppelt. De bestanden in Google Drive blijven bestaan.')) return;
       try { await this.ctx.disconnectGoogle('A'); toast('Ontkoppeld'); } catch (e) { toast(e.message, 'err'); }
       this.settings(view);
+    });
+    view.querySelector('[data-act=msconnect]')?.addEventListener('click', () => this.ctx.connectMs().catch((e) => toast(e.message, 'err')));
+    view.querySelector('[data-act=msdisconnect]')?.addEventListener('click', async () => {
+      if (!confirm('OneDrive ontkoppelen? De bestanden in OneDrive en Google Drive blijven bestaan.')) return;
+      try { await this.ctx.disconnectMs(); toast('OneDrive ontkoppeld'); } catch (e) { toast(e.message, 'err'); }
+      this.settings(view);
+    });
+    view.querySelector('[data-act=mstest]')?.addEventListener('click', async () => {
+      const o = view.querySelector('#msOut');
+      o.innerHTML = '<p class="muted">Testen…</p>';
+      try {
+        const r = await this.ctx.testMs();
+        const gb = (n) => (n == null ? '?' : `${(n / 1024 ** 3).toFixed(1)} GB`);
+        o.innerHTML = `<p class="ok-text">✔ OneDrive bereikbaar${r.owner ? ` (${esc(r.owner)})` : ''}: ${gb(r.used)} van ${gb(r.total)} gebruikt.</p>`;
+      } catch (e) { o.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
     });
     on('[data-act=test]', 'onclick', async () => {
       out.innerHTML = '<p class="muted">Testen…</p>';

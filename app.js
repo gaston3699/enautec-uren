@@ -246,6 +246,14 @@ const ctx = {
     location.assign(url);
   },
   disconnectGoogle: (slot) => serverAdmin(`/api/admin/google/${slot}`, { method: 'DELETE' }),
+  /** OneDrive-koppeling (Microsoft 365) op de verzamelserver: status, koppelen, testen, ontkoppelen */
+  msStatus: () => serverAdmin('/api/admin/ms/status'),
+  connectMs: async () => {
+    const { url } = await serverAdmin('/api/admin/ms/start', { method: 'POST', body: JSON.stringify({ returnTo: location.origin + location.pathname }) });
+    location.assign(url);
+  },
+  testMs: () => serverAdmin('/api/admin/ms/test'),
+  disconnectMs: () => serverAdmin('/api/admin/ms', { method: 'DELETE' }),
   loginBilling: () => {
     if (TEST || GOOGLE) return ctx.connectGoogle('B');
     auth.login('B');
@@ -1374,6 +1382,13 @@ async function start() {
     history.replaceState(null, '', `${location.pathname}${location.search}${gm[2] === 'B' ? '#beheer/export' : '#beheer/instellingen'}`);
     if (gm[1] === 'ok') toast(gm[2] === 'A' ? 'Google Drive gekoppeld' : 'Google Drive facturatie gekoppeld', 'ok');
     else toast(`Koppelen mislukt: ${decodeURIComponent(gm[3] ?? '')}`, 'err');
+  }
+  // Terug van Microsoft na koppelen: #ms=ok|fout&msg=…
+  const mm = location.hash.match(/^#ms=(ok|fout)(?:&msg=(.*))?$/);
+  if (mm) {
+    history.replaceState(null, '', `${location.pathname}${location.search}#beheer/instellingen`);
+    if (mm[1] === 'ok') toast('OneDrive gekoppeld', 'ok');
+    else toast(`Koppelen met OneDrive mislukt: ${decodeURIComponent(mm[2] ?? '')}`, 'err');
   }
 
   // Oude koppellink geopend: dit toestel laat de werknemer een eerste wachtwoord kiezen
