@@ -311,7 +311,7 @@ export function yearHtml(ctx, username, year) {
     const bw = colW * 0.34;
     const cur = r.mo === today().slice(0, 7);
     const name = new Date(`${r.mo}-15T12:00:00Z`).toLocaleDateString('nl-BE', { month: 'short' }).replace('.', '');
-    return `<a href="#overzicht/maand/${r.mo}"><title>${esc(name)}: ${hm(r.work)}</title>
+    return `<a href="#agenda/maand/${r.mo}-01"><title>${esc(name)}: ${hm(r.work)}</title>
       <rect x="${x}" y="${T}" width="${colW}" height="${H - B - T}" class="${cur ? 'col-today' : 'col'}"/>
       ${stackBars(x + (colW - bw * 1.6) / 2, bw * 1.6, yOf, [['f-werf', r.werf], ['f-atelier', r.atelier], ['f-verpl-h', r.verpl]])}
       ${r.work ? `<text x="${x + colW / 2}" y="${yOf(r.work) - 4}" class="val" text-anchor="middle">${Math.round(r.work / 60)}</text>` : ''}
@@ -319,71 +319,19 @@ export function yearHtml(ctx, username, year) {
   }).join('');
   const y = Number(year);
   return `<section class="card">
-    <div class="period-head"><a class="icon" href="#overzicht/jaar/${y - 1}" aria-label="Vorig jaar">‹</a>
-      <div><h2>${y}</h2></div><a class="icon" href="#overzicht/jaar/${y + 1}" aria-label="Volgend jaar">›</a></div>
+    <div class="period-head"><a class="icon" href="#agenda/jaar/${y - 1}-01-01" aria-label="Vorig jaar">‹</a>
+      <div><h2>${y}</h2></div><a class="icon" href="#agenda/jaar/${y + 1}-01-01" aria-label="Volgend jaar">›</a></div>
     <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Uren per maand">${SVG_DEFS}${grid.join('')}${cols}</svg>
     ${totalHtml(`Gewerkt in ${y}`, tot.work)}
     <div class="legend"><span><i class="sw c-werf"></i>Werk bij klant</span><span><i class="sw c-atelier"></i>Atelier</span><span><i class="sw c-verpl"></i>Verplaatsing</span></div>
   </section>
   <section class="card table-wrap"><table class="num"><thead><tr><th>Maand</th><th>Gewerkt</th><th>Klant</th><th>Atelier</th><th>Verpl.</th><th>km</th><th>Open</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr class="click" data-href="#overzicht/maand/${r.mo}"><td class="cap">${esc(new Date(`${r.mo}-15T12:00:00Z`).toLocaleDateString('nl-BE', { month: 'long' }))}</td>
+    ${rows.map((r) => `<tr class="click" data-href="#agenda/maand/${r.mo}-01"><td class="cap">${esc(new Date(`${r.mo}-15T12:00:00Z`).toLocaleDateString('nl-BE', { month: 'long' }))}</td>
       <td><b>${r.work ? hm(r.work) : ''}</b></td>
       <td>${r.werf ? hm(r.werf) : ''}</td><td>${r.atelier ? hm(r.atelier) : ''}</td><td>${r.verpl ? hm(r.verpl) : ''}</td><td>${r.km ? Math.round(r.km) : ''}</td>
       <td>${r.missing ? `<span class="pill red">${r.missing}</span>` : ''}</td></tr>`).join('')}
     <tr class="total"><td>Totaal</td><td>${hm(tot.work)}</td><td>${hm(tot.werf)}</td><td>${hm(tot.atelier)}</td><td>${hm(tot.verpl)}</td><td>${Math.round(tot.km)}</td><td>${tot.missing || ''}</td></tr>
   </tbody></table></section>`;
-}
-
-// ---------- Agenda: jaar ----------
-/**
- * Jaaroverzicht in de Agenda: 12 maanden met gewerkt tegenover verwacht, en per dag een vakje:
- * groen = bevestigd, oranje = nog open, rood = werkdag zonder uren, gekleurd bolletje = ingepland.
- * plannedOn(datum) → kleur (hue) van het eerste ingeplande project, of null.
- */
-export function agendaYearHtml(ctx, username, year, { plannedOn = () => null } = {}) {
-  START = startDate(ctx, username);
-  const rules = rulesFrom(ctx.master());
-  const dayGoal = rules.dayHours ? rules.dayHours * 60 : 480;
-  const t = today();
-  let totWork = 0; let totExpSoFar = 0;
-  const cards = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`).map((mo) => {
-    const dates = monthDays(mo);
-    const days = savedDays(ctx, username, dates);
-    let work = 0;
-    for (const d of Object.values(days)) work += d.tot.work;
-    const exp = dates.reduce((s, d) => s + expAt(d, dayGoal), 0);
-    const expSoFar = dates.filter((d) => d <= t).reduce((s, d) => s + expAt(d, dayGoal), 0);
-    totWork += work; totExpSoFar += expSoFar;
-    const lead = isoDay(dates[0]) - 1;
-    const cells = [...Array(lead).fill(null), ...dates].map((d) => {
-      if (!d) return '<i class="yr-d empty"></i>';
-      const s = days[d];
-      const off = isoDay(d) >= 6 || holidayName(d);
-      let cls = off ? 'off' : '';
-      let style = '';
-      if (d < t) {
-        if (s?.status === 'bevestigd') cls += ' ok';
-        else if (s?.status === 'nietgewerkt') cls += ' none';
-        else if (s) cls += ' open';
-        else if (isMissing(d, s)) cls += ' miss';
-      } else {
-        const h = plannedOn(d);
-        if (h != null) { cls += ' plan'; style = ` style="--h:${h}"`; }
-      }
-      if (d === t) cls += ' today';
-      return `<i class="yr-d ${cls}"${style} title="${esc(fmtDate(d))}${s ? ` · ${hm(s.tot.work)}` : ''}"></i>`;
-    }).join('');
-    const name = new Date(`${mo}-15T12:00:00Z`).toLocaleDateString('nl-BE', { month: 'long' });
-    const goal = mo < t.slice(0, 7) ? exp : mo === t.slice(0, 7) ? expSoFar : exp;
-    const pct = goal ? Math.min(100, (work / goal) * 100) : 0;
-    return `<a class="yr-month ${mo === t.slice(0, 7) ? 'cur' : ''}" href="#agenda/maand/${mo}-01">
-      <div class="yr-head"><b class="cap">${esc(name)}</b><span>${work ? hm(work) : '—'}${exp ? `<small> / ${hm(exp)}</small>` : ''}</span></div>
-      ${mo <= t.slice(0, 7) && goal ? `<div class="bar"><i style="width:${pct}%"></i></div>` : '<div class="bar empty"></div>'}
-      <div class="yr-grid">${cells}</div></a>`;
-  }).join('');
-  return `<section class="card yr-total"><span>Gewerkt in ${esc(year)}</span><b>${hm(totWork)}${totExpSoFar ? `<small> / ${hm(totExpSoFar)} verwacht tot vandaag</small>` : ''}</b></section>
-    <div class="yr-months">${cards}</div>
-    <div class="legend yr-legend"><span><i class="yr-d ok"></i>Bevestigd</span><span><i class="yr-d open"></i>Nog open</span><span><i class="yr-d miss"></i>Geen uren</span><span><i class="yr-d plan" style="--h:210"></i>Ingepland</span></div>`;
 }
 
 /**
@@ -395,6 +343,8 @@ export function agendaPast(ctx, username, dates) {
   const t = today();
   const days = savedDays(ctx, username, dates.filter((d) => d < t));
   const work = Object.values(days).reduce((s, d) => s + d.tot.work, 0);
+  // zelfde uurbereik voor alle dagen (zoals "De dag in beeld", maar op één lijn per dag)
+  const range = hourRange(Object.entries(days).map(([date, d]) => ({ date, segs: d.segs })), dates[0]);
   const cell = (d, mode) => {
     const s = days[d];
     if (!s) {
@@ -403,9 +353,14 @@ export function agendaPast(ctx, username, dates) {
     }
     if (s.status === 'nietgewerkt') return `<span class="ag-past none">${mode === 'week' ? 'Niet gewerkt' : '–'}</span>`;
     const st = s.status === 'bevestigd' ? 'ok' : 'open';
-    if (mode === 'maand') return `<span class="ag-past ${st}">${hm(s.tot.work)}</span>`;
+    const status = st === 'ok' ? '' : 'concept';
+    if (mode === 'maand') {
+      return `<span class="ag-past ${st}">${hm(s.tot.work)}</span><span class="ag-mini">${trackHtml(s.segs, d, range, { labels: false, gaps: false, compact: true, status })}</span>`;
+    }
     const who = [...new Set(s.segs.filter((x) => !['pauze', 'verplaatsing', 'woon-werk'].includes(x.kind)).map((x) => x.label).filter(Boolean))];
-    return `<span class="ag-past ${st}"><b>${hm(s.tot.work)}</b> <em>${st === 'ok' ? '✓ bevestigd' : 'nog open'}</em>${who.length ? `<small>${esc(who.join(', '))}</small>` : ''}</span>`;
+    const from = s.tot.start ? localTime(s.tot.start) : ''; const to = s.tot.end ? localTime(s.tot.end) : '';
+    return `<span class="ag-past ag-day ${st}"><span class="ag-head"><b>${hm(s.tot.work)}</b> <em>${st === 'ok' ? '✓ bevestigd' : 'nog open'}</em>${from ? `<small class="ag-time">${from} – ${to}${s.tot.km ? ` · ${s.tot.km} km` : ''}</small>` : ''}</span>
+      ${trackHtml(s.segs, d, range, { labels: true, status })}${who.length ? `<small>${esc(who.join(', '))}</small>` : ''}</span>`;
   };
   return { cell, work };
 }

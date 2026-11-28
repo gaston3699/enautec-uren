@@ -11,10 +11,10 @@ import { today, shiftDate, fmtDate, isDate, fmtHours } from './time.js';
 import { esc, alive, byName, projectLabel, toast, sha256, copyText, info, iosGroup, iosRow, iosPageHead, initials } from './ui.js';
 import { seedDemo } from './demo.js';
 import { initUpdates, confirmDialog } from './update.js';
-import { ensureMonths, openDays, openDaysButton, agendaYearHtml, agendaPast } from './report.js';
+import { ensureMonths, openDays, openDaysButton, yearHtml, agendaPast } from './report.js';
 import { initCombos } from './combo.js';
 import { renderTodo } from './todo.js';
-import { planningHtml, NAV_APPS, defaultNav, AGENDA_VIEWS, visibleDays, hue, LEAVE } from './calendar.js';
+import { planningHtml, NAV_APPS, defaultNav, AGENDA_VIEWS, visibleDays } from './calendar.js';
 import { weekStart, shiftMonth, monthDays } from './periods.js';
 import { pushSupport, enablePush, disablePush, currentSubscription, syncPlaces, syncPlanning, renderQuestion } from './questions.js';
 import { renderSetup, installHtml, autoOpenHtml, owntracksGuideHtml } from './setup.js';
@@ -915,14 +915,12 @@ async function viewAgenda([view = 'week', date, of] = []) {
   });
 }
 
-/** Agenda, jaar: 12 maanden met gewerkt tegenover verwacht en per dag een gekleurd vakje */
+/** Agenda, jaar: de gewerkte uren per maand (grafiek en tabel), zonder planning */
 async function viewYear(date) {
   const me = device().username;
   const year = date.slice(0, 4);
   const t = today();
   $main.innerHTML = `<div class="cal-of"><h1 class="page-title">Agenda</h1></div>${agendaTabs('jaar', date)}
-    <div class="cal-nav"><a class="btn secondary" href="#agenda/jaar/${Number(year) - 1}-01-01" aria-label="Vorig jaar">‹</a><h2>${esc(year)}</h2>
-      <a class="btn secondary" href="#agenda/jaar/${Number(year) + 1}-01-01" aria-label="Volgend jaar">›</a></div>
     ${year !== t.slice(0, 4) ? `<p class="center cal-today"><a href="#agenda/jaar/${t}">Naar vandaag</a></p>` : ''}
     <div id="yearBox"><p class="muted center">Laden…</p></div>`;
   const here = location.hash;
@@ -930,10 +928,10 @@ async function viewYear(date) {
   await ensureMonths(ctx, me, months);
   const box = $main.querySelector('#yearBox');
   if (!box || location.hash !== here) return;
-  const planned = new Map();
-  for (const it of alive(ctx.planning().items)) if (it.username === me && it.projectId !== LEAVE && !planned.has(it.date)) planned.set(it.date, hue(it.projectId));
-  box.innerHTML = openDaysButton(ctx, me) + agendaYearHtml(ctx, me, year, { plannedOn: (d) => planned.get(d) ?? null });
+  box.innerHTML = openDaysButton(ctx, me) + yearHtml(ctx, me, year);
   box.querySelector('[data-confirm-run]')?.addEventListener('click', () => { try { sessionStorage.setItem(CONFIRM_RUN, '1'); } catch { /* geblokkeerd */ } });
+  // maand in de tabel aantikken → die maand in de agenda (de 1ste)
+  box.querySelectorAll('[data-href]').forEach((tr) => tr.onclick = () => { location.hash = tr.dataset.href; });
 }
 
 
