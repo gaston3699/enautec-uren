@@ -864,6 +864,8 @@ export class Admin {
     view.querySelector('[data-act=next]').onclick = () => { this.date = shiftDate(date, 1); this.openEmp = null; this.overview(view); };
     view.querySelector('#ovDate').onchange = (e) => { if (isDate(e.target.value)) { this.date = e.target.value; this.openEmp = null; this.overview(view); } };
     this.ovView = view;
+    // eerst meteen tonen wat al op dit toestel staat, daarna de nieuwste versies ophalen
+    await this.refreshOverview(view, { pull: false });
     await this.refreshOverview(view, { pull: true });
 
     // Live: elke 20 seconden nieuwe registraties (Google Drive) en badges/locaties (server) ophalen

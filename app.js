@@ -819,8 +819,9 @@ async function viewDay(date, focus = null) {
   $main.querySelector('#dayPick').onchange = (e) => { if (isDate(e.target.value)) location.hash = `#dag/${e.target.value}`; };
   $main.querySelector('[data-act=refresh]')?.addEventListener('click', () => { rawCache.delete(date); viewDay(date); });
   if (date > today()) { renderDay($main.querySelector('#dayBody'), { ctx, username: dev.username, date, raw: null }); return; }
-  if (!store.has(PATHS.reg(date.slice(0, 7), dev.username))) await store.sync([PATHS.reg(date.slice(0, 7), dev.username)]);
-  const { raw, error } = await fetchRaw(date);
+  // uren van die maand (enkel als ze nog niet op het toestel staan) en de gegevens van de server tegelijk
+  const regPath = PATHS.reg(date.slice(0, 7), dev.username);
+  const [{ raw, error }] = await Promise.all([fetchRaw(date), store.has(regPath) ? null : store.sync([regPath])]);
   const body = $main.querySelector('#dayBody');
   if (!body) return;
   renderDay(body, { ctx, username: dev.username, date, raw, rawError: error });
@@ -1339,10 +1340,17 @@ async function start() {
   }
 
   window.addEventListener('hashchange', route);
-  if (!store.has(PATHS.master)) $main.innerHTML = `<p class="muted center">Gegevens ophalen uit ${esc(STORE_NAME)}…</p>`;
-  await syncNow();
-  if (GOOGLE && store.status === 'login' && !device()?.session && !adminKey()) { viewWelcome(); return; }
-  route();
+  // Staan de gegevens al op dit toestel: meteen tonen en op de achtergrond bijwerken
+  // (wat binnenkomt, ververst het scherm vanzelf). Enkel de allereerste keer wachten.
+  if (store.has(PATHS.master)) {
+    route();
+    syncNow().then(() => { if (GOOGLE && store.status === 'login' && !device()?.session && !adminKey()) viewWelcome(); });
+  } else {
+    $main.innerHTML = `<p class="muted center">Gegevens ophalen uit ${esc(STORE_NAME)}…</p>`;
+    await syncNow();
+    if (GOOGLE && store.status === 'login' && !device()?.session && !adminKey()) { viewWelcome(); return; }
+    route();
+  }
   refreshMe().then(offerPasswordChange).then(() => ensureDevice()).catch(() => {});
 
   setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 60000);

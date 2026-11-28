@@ -25,11 +25,13 @@ export class OneDrive {
   }
 
   /** JSON-bestand lezen → { data, eTag } of null als het niet bestaat */
-  async readJson(path) {
+  async readJson(path, { knownTag = null } = {}) {
     const meta = await this.req(`/me/drive/root:/${encPath(path)}?select=id,eTag,@microsoft.graph.downloadUrl`);
     if (meta.status === 404) return null;
     if (!meta.ok) throw new Error(`OneDrive lezen mislukt (${meta.status})`);
     const m = await meta.json();
+    // niets veranderd sinds de vorige keer: niet opnieuw downloaden
+    if (knownTag && m.eTag === knownTag) return { unchanged: true, eTag: m.eTag };
     const res = await fetch(m['@microsoft.graph.downloadUrl'], { cache: 'no-store' });
     if (!res.ok) throw new Error(`OneDrive lezen mislukt (${res.status})`);
     return { data: await res.json(), eTag: m.eTag };

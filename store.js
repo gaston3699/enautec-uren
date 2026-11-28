@@ -115,9 +115,10 @@ export class Store {
   /** Haal de laatste versie uit OneDrive en voeg samen met lokale wijzigingen */
   async pull(path) {
     if (!this.drive) return;
-    const remote = await this.drive.readJson(path);
+    const known = this._read(path)?.eTag ?? null;
+    const remote = await this.drive.readJson(path, { knownTag: known });
     const e = this._read(path);
-    if (!remote) return;
+    if (!remote || remote.unchanged) return; // niets nieuws (en niets gedownload)
     if (e?.eTag === remote.eTag && !e.dirty) return; // niets nieuws
     if (e?.dirty) {
       this._write(path, { data: mergeDoc(e.data, remote.data), eTag: remote.eTag, dirty: true });
@@ -175,7 +176,10 @@ export class Store {
   async _run(pullPaths) {
     this._setStatus('busy');
     try {
-      for (const p of pullPaths) await this.pull(p);
+      // bestanden tegelijk ophalen (4 tegelijk) in plaats van één na één
+      const todo = [...new Set(pullPaths)];
+      const worker = async () => { while (todo.length) await this.pull(todo.shift()); };
+      await Promise.all(Array.from({ length: Math.min(4, todo.length) }, worker));
       for (const p of this.dirtyPaths()) await this.push(p);
       this._setStatus('ok');
     } catch (e) {

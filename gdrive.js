@@ -95,12 +95,14 @@ export class GoogleDrive {
   }
 
   /** JSON-bestand lezen → { data, eTag } of null */
-  async readJson(path) {
+  async readJson(path, { knownTag = null } = {}) {
     const { dirs, name } = this.split(path);
     const dir = await this.folderId(dirs, false);
     if (!dir) return null;
     const f = await this.find(name, dir, false);
     if (!f) return null;
+    // niets veranderd sinds de vorige keer: niet opnieuw downloaden
+    if (knownTag && String(f.version) === knownTag) return { unchanged: true, eTag: String(f.version) };
     const res = await this.req(`${API}/files/${f.id}?alt=media`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`Google Drive lezen mislukt (${res.status})`);
     return { data: await res.json(), eTag: String(f.version) };
