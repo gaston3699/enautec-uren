@@ -7,6 +7,8 @@ import { today, shiftDate, fmtDate, isDate } from './time.js';
 import { weekStart, weekNumber, monthDays, shiftMonth, isoDay, holidayName } from './periods.js';
 
 export const VIEWS = [['dag', 'Dag'], ['week', 'Week'], ['maand', 'Maand']];
+/** Agenda (werknemer): dag, week, maand en jaar */
+export const AGENDA_VIEWS = [...VIEWS, ['jaar', 'Jaar']];
 /** Verlof in de planning: een planningsregel met dit "project" (niet beschikbaar) */
 export const LEAVE = '__verlof';
 const WD = ['ma', 'di', 'wo', 'do', 'vr', 'za', 'zo'];
@@ -156,7 +158,11 @@ export function routeUrl(site, nav = null) {
   return `https://www.google.com/maps/dir/?api=1&destination=${ll}`;
 }
 
-export function planningHtml({ master: m, planning, username, of = null, view = 'week', date, admin = false, selected = new Set(), only = null, nav: navApp = null }) {
+/**
+ * agenda = true (werknemer, knop Agenda): voorbije dagen tonen de uren (pastHtml(datum, 'week'|'maand')),
+ * vandaag en later de planning. Links: #dag/<datum> en #agenda/<weergave>/<datum>.
+ */
+export function planningHtml({ master: m, planning, username, of = null, view = 'week', date, admin = false, selected = new Set(), only = null, nav: navApp = null, agenda = false, pastHtml = null, footer = '' }) {
   of = of || username; // wiens agenda: de eigen, die van een collega of van meerdere (komma's)
   const ofSet = new Set(String(of).split(',').filter(Boolean));
   const multi = !admin && ofSet.size > 1;
@@ -189,7 +195,10 @@ export function planningHtml({ master: m, planning, username, of = null, view = 
   };
   // beheer: een blokje (project op een dag, met al zijn mensen) kan je naar een andere dag slepen
   const chip = (e, d, cls = '', swipe = false) => `<span class="cal-chip ${cls} ${e.projectId === LEAVE ? 'leave' : ''}" style="--h:${hueOf(e.projectId)}"${admin ? ` data-move="${esc(`${d}|${e.projectId}`)}" data-ids="${esc(e.items.map((i) => i.id).join(','))}" role="button"${swipe ? ' data-swipe' : ''} title="Tik om aan te passen, sleep naar een andere dag om te verplaatsen${swipe ? ', veeg opzij om uit te plannen' : ''}"` : ''}>${timeOf(e.items) ? `<small>${esc(timeOf(e.items))}</small> ` : ''}${esc(name(e.projectId))}${!cls && needOf(planning, d, e.projectId)?.lines?.length ? ' <span title="Materiaal nodig">🧰</span>' : ''}${cls ? '' : who(e, d)}</span>`;
-  const link = (v, d) => (admin ? '#' : `#planning/${v}/${d}${of !== username ? `/${encodeURIComponent(of)}` : ''}`);
+  const ofPart = of !== username ? `/${encodeURIComponent(of)}` : '';
+  const link = (v, d) => (admin ? '#' : agenda ? (v === 'dag' ? `#dag/${d}` : `#agenda/${v}/${d}${ofPart}`) : `#planning/${v}/${d}${ofPart}`);
+  // agenda: een voorbije dag toont de uren in plaats van de planning
+  const past = (d, mode) => (agenda && pastHtml && d < t ? pastHtml(d, mode) : null);
   const nav = (v, d) => `href="${link(v, d)}" data-v="${v}" data-d="${d}"`;
   const sel = (d) => (selected.has(d) ? 'sel' : '');
   // werknemer: dag openen; beheer: dag (de)selecteren
@@ -229,7 +238,7 @@ export function planningHtml({ master: m, planning, username, of = null, view = 
       const hol = holidayName(d);
       return `<a class="cal-wday ${d === t ? 'today' : ''} ${i >= 5 ? 'weekend' : ''} ${d < t ? 'past' : ''} ${sel(d)}" ${cellAttr(d)}>
         <span class="cal-date"><small>${WD[i]}</small><b>${Number(d.slice(8))}</b>${admin ? `<span class="cal-pick" aria-hidden="true">${sel(d) ? '✓' : ''}</span>` : ''}</span>
-        <span class="cal-items">${hol ? `<span class="cal-hol">${esc(hol)}</span>` : ''}${on(d).map((e) => chip(e, d, '', admin)).join('') || (hol ? '' : '<span class="muted small">—</span>')}</span>
+        <span class="cal-items">${hol ? `<span class="cal-hol">${esc(hol)}</span>` : ''}${past(d, 'week') ?? (on(d).map((e) => chip(e, d, '', admin)).join('') || (hol ? '' : '<span class="muted small">—</span>'))}</span>
         ${admin ? `<span class="cal-open" data-v="dag" data-d="${d}" title="Dag openen" aria-label="Dag openen">›</span>` : ''}
       </a>`;
     }).join('')}</div>`;
@@ -248,8 +257,8 @@ export function planningHtml({ master: m, planning, username, of = null, view = 
       const tip = [hol, ...list.map((e) => `${name(e.projectId)}${admin ? `: ${e.items.map((i) => person(i.username)).join(', ')}` : ''}`)].filter(Boolean).join('\n');
       return `<a class="cal-cell ${d === t ? 'today' : ''} ${isoDay(d) > 5 ? 'weekend' : ''} ${hol ? 'holiday' : ''} ${sel(d)}" ${cellAttr(d)} title="${esc(tip)}">
         <b>${Number(d.slice(8))}</b>
-        ${list.slice(0, 2).map((e) => chip(e, d, 'mini')).join('')}${list.length > 2 ? `<small class="muted">+${list.length - 2}</small>` : ''}
-        <span class="cal-dots">${list.map((e) => `<i style="--h:${hueOf(e.projectId)}"></i>`).join('')}</span>
+        ${past(d, 'maand') ?? `${list.slice(0, 2).map((e) => chip(e, d, 'mini')).join('')}${list.length > 2 ? `<small class="muted">+${list.length - 2}</small>` : ''}
+        <span class="cal-dots">${list.map((e) => `<i style="--h:${hueOf(e.projectId)}"></i>`).join('')}</span>`}
         ${admin ? `<span class="cal-count">${list.reduce((n, e) => n + e.items.length, 0) || ''}</span>` : ''}
       </a>`;
     }).join('')}</div>`;
@@ -270,19 +279,19 @@ export function planningHtml({ master: m, planning, username, of = null, view = 
   const colleagues = emps.filter((e) => e.active !== false && e.username !== username).sort((a, b) => String(a.name).localeCompare(String(b.name), 'nl'));
   // agenda's aanvinken: de eigen en/of die van collega's (samen in één kalender)
   const picker = admin ? '' : `<div class="cal-of">
-      <h1 class="page-title">${of === username ? 'Mijn planning' : ofSet.size === 1 ? `Planning van ${esc(person(of))}` : 'Planning'}</h1>
+      <h1 class="page-title">${agenda ? 'Agenda' : of === username ? 'Mijn planning' : ofSet.size === 1 ? `Planning van ${esc(person(of))}` : 'Planning'}</h1>
       ${colleagues.length ? personPickHtml({
         id: 'calOf', label: "Agenda's", empty: 'Mezelf', selected: [...ofSet],
         people: [{ value: username, label: 'Mezelf', short: initials(person(username)) || 'Ik' }, ...colleagues.map((e) => ({ value: e.username, label: e.name }))],
       }) : ''}
     </div>`;
   return `${picker}
-    <nav class="subtabs" aria-label="Weergave">${VIEWS.map(([k, l]) => `<a ${nav(k, date)} class="${k === view ? 'active' : ''}">${l}</a>`).join('')}</nav>
+    <nav class="subtabs" aria-label="Weergave">${(agenda ? AGENDA_VIEWS : VIEWS).map(([k, l]) => `<a ${nav(k, date)} class="${k === view ? 'active' : ''}">${l}</a>`).join('')}</nav>
     <div class="cal-nav">
       <a class="btn secondary" ${nav(view, prev)} aria-label="Vorige">‹</a>
       <h2>${esc(title)}</h2>
       <a class="btn secondary" ${nav(view, next)} aria-label="Volgende">›</a>
     </div>
     ${isNow ? '' : `<p class="center cal-today"><a ${nav(view, t)}>Naar vandaag</a></p>`}
-    ${body}`;
+    ${body}${footer}`;
 }

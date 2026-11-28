@@ -333,3 +333,79 @@ export function yearHtml(ctx, username, year) {
     <tr class="total"><td>Totaal</td><td>${hm(tot.work)}</td><td>${hm(tot.werf)}</td><td>${hm(tot.atelier)}</td><td>${hm(tot.verpl)}</td><td>${Math.round(tot.km)}</td><td>${tot.missing || ''}</td></tr>
   </tbody></table></section>`;
 }
+
+// ---------- Agenda: jaar ----------
+/**
+ * Jaaroverzicht in de Agenda: 12 maanden met gewerkt tegenover verwacht, en per dag een vakje:
+ * groen = bevestigd, oranje = nog open, rood = werkdag zonder uren, gekleurd bolletje = ingepland.
+ * plannedOn(datum) → kleur (hue) van het eerste ingeplande project, of null.
+ */
+export function agendaYearHtml(ctx, username, year, { plannedOn = () => null } = {}) {
+  START = startDate(ctx, username);
+  const rules = rulesFrom(ctx.master());
+  const dayGoal = rules.dayHours ? rules.dayHours * 60 : 480;
+  const t = today();
+  let totWork = 0; let totExpSoFar = 0;
+  const cards = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`).map((mo) => {
+    const dates = monthDays(mo);
+    const days = savedDays(ctx, username, dates);
+    let work = 0;
+    for (const d of Object.values(days)) work += d.tot.work;
+    const exp = dates.reduce((s, d) => s + expAt(d, dayGoal), 0);
+    const expSoFar = dates.filter((d) => d <= t).reduce((s, d) => s + expAt(d, dayGoal), 0);
+    totWork += work; totExpSoFar += expSoFar;
+    const lead = isoDay(dates[0]) - 1;
+    const cells = [...Array(lead).fill(null), ...dates].map((d) => {
+      if (!d) return '<i class="yr-d empty"></i>';
+      const s = days[d];
+      const off = isoDay(d) >= 6 || holidayName(d);
+      let cls = off ? 'off' : '';
+      let style = '';
+      if (d < t) {
+        if (s?.status === 'bevestigd') cls += ' ok';
+        else if (s?.status === 'nietgewerkt') cls += ' none';
+        else if (s) cls += ' open';
+        else if (isMissing(d, s)) cls += ' miss';
+      } else {
+        const h = plannedOn(d);
+        if (h != null) { cls += ' plan'; style = ` style="--h:${h}"`; }
+      }
+      if (d === t) cls += ' today';
+      return `<i class="yr-d ${cls}"${style} title="${esc(fmtDate(d))}${s ? ` · ${hm(s.tot.work)}` : ''}"></i>`;
+    }).join('');
+    const name = new Date(`${mo}-15T12:00:00Z`).toLocaleDateString('nl-BE', { month: 'long' });
+    const goal = mo < t.slice(0, 7) ? exp : mo === t.slice(0, 7) ? expSoFar : exp;
+    const pct = goal ? Math.min(100, (work / goal) * 100) : 0;
+    return `<a class="yr-month ${mo === t.slice(0, 7) ? 'cur' : ''}" href="#agenda/maand/${mo}-01">
+      <div class="yr-head"><b class="cap">${esc(name)}</b><span>${work ? hm(work) : '—'}${exp ? `<small> / ${hm(exp)}</small>` : ''}</span></div>
+      ${mo <= t.slice(0, 7) && goal ? `<div class="bar"><i style="width:${pct}%"></i></div>` : '<div class="bar empty"></div>'}
+      <div class="yr-grid">${cells}</div></a>`;
+  }).join('');
+  return `<section class="card yr-total"><span>Gewerkt in ${esc(year)}</span><b>${hm(totWork)}${totExpSoFar ? `<small> / ${hm(totExpSoFar)} verwacht tot vandaag</small>` : ''}</b></section>
+    <div class="yr-months">${cards}</div>
+    <div class="legend yr-legend"><span><i class="yr-d ok"></i>Bevestigd</span><span><i class="yr-d open"></i>Nog open</span><span><i class="yr-d miss"></i>Geen uren</span><span><i class="yr-d plan" style="--h:210"></i>Ingepland</span></div>`;
+}
+
+/**
+ * Agenda week/maand: een voorbije dag toont wat er gebeurde (uren, bevestigd of open, klanten).
+ * Geeft { cell(datum, 'week'|'maand'), work } terug (work = gewerkt over de gegeven datums).
+ */
+export function agendaPast(ctx, username, dates) {
+  START = startDate(ctx, username);
+  const t = today();
+  const days = savedDays(ctx, username, dates.filter((d) => d < t));
+  const work = Object.values(days).reduce((s, d) => s + d.tot.work, 0);
+  const cell = (d, mode) => {
+    const s = days[d];
+    if (!s) {
+      if (isMissing(d, s)) return mode === 'week' ? '<span class="ag-past miss">Geen uren ingegeven</span>' : '<span class="ag-past miss">!</span>';
+      return mode === 'week' ? '<span class="muted small">—</span>' : '';
+    }
+    if (s.status === 'nietgewerkt') return `<span class="ag-past none">${mode === 'week' ? 'Niet gewerkt' : '–'}</span>`;
+    const st = s.status === 'bevestigd' ? 'ok' : 'open';
+    if (mode === 'maand') return `<span class="ag-past ${st}">${hm(s.tot.work)}</span>`;
+    const who = [...new Set(s.segs.filter((x) => !['pauze', 'verplaatsing', 'woon-werk'].includes(x.kind)).map((x) => x.label).filter(Boolean))];
+    return `<span class="ag-past ${st}"><b>${hm(s.tot.work)}</b> <em>${st === 'ok' ? '✓ bevestigd' : 'nog open'}</em>${who.length ? `<small>${esc(who.join(', '))}</small>` : ''}</span>`;
+  };
+  return { cell, work };
+}

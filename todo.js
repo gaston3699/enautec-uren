@@ -325,11 +325,12 @@ export function renderTodo(el, { ctx, asAdmin = false, onChange = null }) {
     wrap.innerHTML = `<form class="modal todo-new" role="dialog" aria-modal="true" aria-labelledby="tnTitle">
       <h2 id="tnTitle">Nieuw puntje</h2>
       <select name="kind" aria-label="Soort" data-native>${Object.entries(TODO_KINDS).map(([k, l]) => `<option value="${k}" ${k === todoKind ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
-      <select name="project" required aria-label="Project"><option value="">— kies een project —</option>
+      <span class="sel-plus"><select name="project" required aria-label="Project"><option value="">— kies een project —</option>
         <option value="${OFFER}" ${todoKind === 'prijs' ? 'selected' : ''}>📄 Nog geen project (offerte)</option>
         <option value="${STOCK}">🛒 Stock / atelier (geen project)</option>
         ${sorted.map((p) => `<option value="${esc(p.id)}">${esc(label(p.id))}</option>`).join('')}
         <option value="__new">+ Nieuw project…</option></select>
+        <button type="button" class="round-plus" data-a="newproj" aria-label="Nieuw project aanmaken" title="Nieuw project">+</button></span>
       <textarea name="text" required maxlength="2000" rows="3" placeholder="Wat moet er nog gebeuren? (de eerste zin wordt de samenvatting)"></textarea>
       <div class="row"><label class="btn secondary photo-add">📷 Foto's<input type="file" name="photos" accept="image/*" multiple hidden></label>
         <span class="muted small" data-count></span></div>
@@ -349,15 +350,17 @@ export function renderTodo(el, { ctx, asAdmin = false, onChange = null }) {
       if (nf.elements.kind.value === 'prijs' && !pv) nf.elements.project.value = OFFER;
       if (nf.elements.kind.value !== 'prijs' && pv === OFFER) nf.elements.project.value = '';
     };
-    nf.elements.project.onchange = async () => {
-      if (nf.elements.project.value !== '__new') return;
+    // nieuw project: via "+ Nieuw project…" in de lijst of het bolletje + ernaast
+    const newProj = async () => {
       nf.elements.project.value = '';
       const p = await newProjectDialog(ctx, {});
       if (!p) return;
-      nf.elements.project.insertAdjacentHTML('beforeend', `<option value="${esc(p.id)}">${esc(p.name)}</option>`);
+      nf.elements.project.querySelector('option[value="__new"]').insertAdjacentHTML('beforebegin', `<option value="${esc(p.id)}">${esc(p.name)}</option>`);
       nf.elements.project.value = p.id;
       nf.elements.project.dispatchEvent(new Event('change', { bubbles: true }));
     };
+    nf.elements.project.onchange = () => { if (nf.elements.project.value === '__new') newProj(); };
+    nf.querySelector('[data-a="newproj"]').onclick = (e) => { e.preventDefault(); newProj(); };
     nf.elements.photos.onchange = () => { wrap.querySelector('[data-count]').textContent = nf.elements.photos.files.length ? `${nf.elements.photos.files.length} foto('s) gekozen` : ''; };
     nf.onsubmit = async (e) => {
       e.preventDefault();

@@ -11,11 +11,11 @@ import { today, shiftDate, fmtDate, isDate, fmtHours } from './time.js';
 import { esc, alive, byName, projectLabel, toast, sha256, copyText, info, iosGroup, iosRow, iosPageHead, initials } from './ui.js';
 import { seedDemo } from './demo.js';
 import { initUpdates, confirmDialog } from './update.js';
-import { weekHtml, monthHtml, yearHtml, ensureMonths, openDays, openDaysButton } from './report.js';
+import { ensureMonths, openDays, openDaysButton, agendaYearHtml, agendaPast } from './report.js';
 import { initCombos } from './combo.js';
 import { renderTodo } from './todo.js';
-import { planningHtml, NAV_APPS, defaultNav } from './calendar.js';
-import { weekStart, shiftMonth } from './periods.js';
+import { planningHtml, NAV_APPS, defaultNav, AGENDA_VIEWS, visibleDays, hue, LEAVE } from './calendar.js';
+import { weekStart, shiftMonth, monthDays } from './periods.js';
 import { pushSupport, enablePush, disablePush, currentSubscription, syncPlaces, syncPlanning, renderQuestion } from './questions.js';
 import { renderSetup, installHtml, autoOpenHtml, owntracksGuideHtml } from './setup.js';
 
@@ -174,7 +174,7 @@ const ctx = {
     } else {
       try { sessionStorage.removeItem(CONFIRM_RUN); } catch { /* geblokkeerd */ }
       toast('✔ Alle dagen zijn bevestigd', 'ok');
-      setTimeout(() => { location.hash = '#overzicht'; }, 900);
+      setTimeout(() => { location.hash = `#agenda/week/${today()}`; }, 900);
     }
   },
   /** Standaardpauze (minuten) van de aangemelde werknemer: lokaal meteen, op de server voor de meldingen */
@@ -337,7 +337,9 @@ const $switch = document.getElementById('modeSwitch');
 function setNav(active) {
   const dev = device();
   const adminView = active === 'beheer';
-  const items = [['dag', 'Dag', '🕒'], ['planning', 'Planning', '📅'], ['overzicht', 'Overzicht', '📋'], ['todo', 'ToDo', '✅'], ['meer', 'Meer', '⚙']];
+  // Dag, Planning en Overzicht zitten samen onder Agenda
+  if (['dag', 'planning', 'overzicht', 'agenda'].includes(active)) active = 'dag';
+  const items = [['dag', 'Agenda', '🗓️'], ['todo', 'ToDo', '✅'], ['meer', 'Meer', '⚙']];
   $nav.innerHTML = items.map(([k, label, icon]) => `<a href="#${k}" class="${k === active ? 'active' : ''}"><span aria-hidden="true">${icon}</span>${label}</a>`).join('');
   $nav.hidden = adminView || !dev || (!store.drive && !TEST);
   document.body.classList.toggle('admin-mode', adminView);
@@ -373,9 +375,11 @@ function route() {
     if (needsSetup()) return viewSetup();
   } else if (!dev) return viewWho();
   if (view === 'beheer') return viewAdmin(rest[0] || 'overzicht');
-  if (view === 'planning') return viewPlanning(rest);
+  if (view === 'agenda') return viewAgenda(rest);
+  // oude adressen (Planning, Overzicht) → Agenda
+  if (view === 'planning') return location.replace(rest[0] === 'dag' ? `#dag/${isDate(rest[1]) ? rest[1] : today()}` : `#agenda/${rest[0] === 'maand' ? 'maand' : 'week'}/${isDate(rest[1]) ? rest[1] : today()}${rest[2] ? `/${rest[2]}` : ''}`);
   if (view === 'todo') { setNav('todo'); return renderTodo($main, { ctx }); }
-  if (view === 'overzicht') return viewHistory(rest);
+  if (view === 'overzicht') return location.replace(`#agenda/${['maand', 'jaar'].includes(rest[0]) ? rest[0] : 'week'}/${isDate(rest[1]) ? rest[1] : /^\d{4}-\d{2}$/.test(rest[1] ?? '') ? `${rest[1]}-01` : /^\d{4}$/.test(rest[1] ?? '') ? `${rest[1]}-01-01` : today()}`);
   if (view === 'meer') return viewMore(rest[0] ?? '');
   if (view === 'vraag') return viewQuestion(rest[0]);
   if (view === 'owntracks') return viewOwnTracks();
@@ -805,7 +809,7 @@ async function viewDay(date, focus = null) {
   setNav('dag');
   const dev = device();
   const emp = alive(ctx.master().employees).find((e) => e.username === dev.username);
-  $main.innerHTML = `<section class="card day-head"><div class="datebar">
+  $main.innerHTML = `${agendaTabs('dag', date)}<section class="card day-head"><div class="datebar">
       <a class="icon" href="#dag/${shiftDate(date, -1)}" aria-label="Vorige dag">‹</a>
       <div><div class="date-title"><b>${esc(fmtDate(date))}</b>${date === today() ? ' <span class="pill red">vandaag</span>' : ''}
         <input type="date" id="dayPick" value="${date}" max="${shiftDate(today(), 60)}" aria-label="Kies een datum"></div>
@@ -869,59 +873,69 @@ function watchDay(date, raw) {
   }, 60000);
 }
 
-/** Planning als kalender: #planning/<dag|week|maand>/<datum> (standaard: week) */
-function viewPlanning([view = 'week', date, of] = []) {
-  setNav('planning');
+
+/** Dag / Week / Maand / Jaar bovenaan de Agenda; de gekozen dag (date) blijft behouden bij het wisselen */
+function agendaTabs(view, date, of = null) {
+  const ofPart = of && of !== device().username ? `/${encodeURIComponent(of)}` : '';
+  return `<nav class="subtabs agenda-tabs" aria-label="Weergave">${AGENDA_VIEWS.map(([k, l]) => `<a href="${k === 'dag' ? `#dag/${date}` : `#agenda/${k}/${date}${ofPart}`}" class="${k === view ? 'active' : ''}">${l}</a>`).join('')}</nav>`;
+}
+
+/**
+ * Agenda: #agenda/week/<datum>, #agenda/maand/<datum>, #agenda/jaar/<datum> (de dag zelf is #dag/<datum>).
+ * Voorbije dagen tonen wat er gebeurde (uren), vandaag en later wat er moet gebeuren (planning).
+ * Bladeren: week → maandag van die week, maand → de 1ste, jaar → 1 januari.
+ */
+async function viewAgenda([view = 'week', date, of] = []) {
+  setNav('agenda');
   const me = device().username;
+  if (!isDate(date)) date = today();
+  if (view === 'dag') return location.replace(`#dag/${date}`);
+  if (view === 'jaar') return viewYear(date);
+  if (!['week', 'maand'].includes(view)) view = 'week';
   of = of ? decodeURIComponent(of) : me;
-  $main.innerHTML = planningHtml({ master: ctx.master(), planning: ctx.planning(), username: me, of, view, date, nav: prefs().nav ?? null });
-  // dagweergave van de eigen planning: materiaal afvinken en toevoegen (zoals op Dag)
-  if (view === 'dag' && $main.querySelector('form.need-add')) {
-    wireNeeds($main, ctx, me, isDate(date) ? date : today(), () => viewPlanning([view, date, of]));
-  }
-  // agenda van een collega bekijken
+  const here = location.hash;
+  const dates = visibleDays(view, date);
+  const mine = of.split(',').includes(me);
+  if (mine) await ensureMonths(ctx, me, [...new Set(dates.filter((d) => d < today()).map((d) => d.slice(0, 7)))]);
+  if (location.hash !== here) return; // intussen elders naartoe
+  const past = mine ? agendaPast(ctx, me, dates) : null;
+  const footer = past?.work ? `<div class="period-total"><span>Gewerkt ${view === 'week' ? 'deze week' : 'deze maand'}</span><b>${fmtHours(past.work)}</b></div>` : '';
+  $main.innerHTML = planningHtml({ master: ctx.master(), planning: ctx.planning(), username: me, of, view, date, nav: prefs().nav ?? null, agenda: true, pastHtml: past?.cell ?? null, footer })
+    + (mine ? openDaysButton(ctx, me) : '');
+  // de dagen een voor een nakijken: na bevestigen meteen naar de volgende
+  $main.querySelector('[data-confirm-run]')?.addEventListener('click', () => { try { sessionStorage.setItem(CONFIRM_RUN, '1'); } catch { /* geblokkeerd */ } });
   // agenda's van collega's aanvinken (meerdere tegelijk); niets aangevinkt = de eigen
-  // keuzelijst met schakelaars: toepassen als ze dichtgaat (zo kan je er meerdere na elkaar aanzetten)
   const pick = $main.querySelector('#calOf');
   if (pick) pick.addEventListener('toggle', () => {
     if (pick.open) return;
     const list = [...pick.querySelectorAll('input:checked')].map((x) => x.value);
     const v = list.length ? list.join(',') : me;
     if (v === of) return;
-    location.hash = `#planning/${view}/${isDate(date) ? date : today()}${v !== me ? `/${encodeURIComponent(v)}` : ''}`;
+    location.hash = `#agenda/${view}/${date}${v !== me ? `/${encodeURIComponent(v)}` : ''}`;
   });
 }
 
-/** Overzicht per week, maand of jaar: #overzicht/week/<datum>, #overzicht/maand/<jjjj-mm>, #overzicht/jaar/<jjjj> */
-async function viewHistory([kind = 'week', arg] = []) {
-  setNav('overzicht');
-  const dev = device();
-  if (!['week', 'maand', 'jaar'].includes(kind)) kind = 'week';
+/** Agenda, jaar: 12 maanden met gewerkt tegenover verwacht en per dag een gekleurd vakje */
+async function viewYear(date) {
+  const me = device().username;
+  const year = date.slice(0, 4);
   const t = today();
-  const key = kind === 'week' ? (isDate(arg) ? arg : t) : kind === 'maand' ? (/^\d{4}-\d{2}$/.test(arg ?? '') ? arg : t.slice(0, 7)) : (/^\d{4}$/.test(arg ?? '') ? arg : t.slice(0, 4));
-  const tabs = [['week', 'Week', t], ['maand', 'Maand', t.slice(0, 7)], ['jaar', 'Jaar', t.slice(0, 4)]];
-  // bij wisselen van tab dezelfde periode behouden
-  const linkFor = (k, dflt) => {
-    if (k === kind) return `#overzicht/${k}/${key}`;
-    const ref = kind === 'week' ? key : kind === 'maand' ? `${key}-01` : `${key}-01-01`;
-    return `#overzicht/${k}/${k === 'week' ? (ref.slice(0, 7) === t.slice(0, 7) ? t : ref) : k === 'maand' ? ref.slice(0, 7) : ref.slice(0, 4)}` || dflt;
-  };
-  $main.innerHTML = `<h1 class="page-title">Mijn overzicht</h1>
-    <nav class="subtabs" aria-label="Periode">${tabs.map(([k, l, d]) => `<a href="${linkFor(k, d)}" class="${k === kind ? 'active' : ''}">${l}</a>`).join('')}</nav>
-    <div id="period"><p class="muted center">Laden…</p></div>`;
-  const months = kind === 'week' ? [...new Set([weekStart(key), shiftDate(weekStart(key), 6)].map((d) => d.slice(0, 7)))]
-    : kind === 'maand' ? [key] : Array.from({ length: 12 }, (_, i) => `${key}-${String(i + 1).padStart(2, '0')}`).filter((mo) => mo <= t.slice(0, 7));
-  // ook de laatste drie maanden: voor de knop "nog niet bevestigd"
-  const recent = [0, -1, -2].map((n) => shiftMonth(t.slice(0, 7), n));
-  await ensureMonths(ctx, dev.username, [...new Set([...months, ...recent])]);
-  const box = $main.querySelector('#period');
-  if (!box) return;
-  box.innerHTML = openDaysButton(ctx, dev.username)
-    + (kind === 'week' ? weekHtml(ctx, dev.username, key) : kind === 'maand' ? monthHtml(ctx, dev.username, key) : yearHtml(ctx, dev.username, key));
-  // de dagen een voor een nakijken: na bevestigen meteen naar de volgende
+  $main.innerHTML = `<div class="cal-of"><h1 class="page-title">Agenda</h1></div>${agendaTabs('jaar', date)}
+    <div class="cal-nav"><a class="btn secondary" href="#agenda/jaar/${Number(year) - 1}-01-01" aria-label="Vorig jaar">‹</a><h2>${esc(year)}</h2>
+      <a class="btn secondary" href="#agenda/jaar/${Number(year) + 1}-01-01" aria-label="Volgend jaar">›</a></div>
+    ${year !== t.slice(0, 4) ? `<p class="center cal-today"><a href="#agenda/jaar/${t}">Naar vandaag</a></p>` : ''}
+    <div id="yearBox"><p class="muted center">Laden…</p></div>`;
+  const here = location.hash;
+  const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`).filter((mo) => mo <= t.slice(0, 7));
+  await ensureMonths(ctx, me, months);
+  const box = $main.querySelector('#yearBox');
+  if (!box || location.hash !== here) return;
+  const planned = new Map();
+  for (const it of alive(ctx.planning().items)) if (it.username === me && it.projectId !== LEAVE && !planned.has(it.date)) planned.set(it.date, hue(it.projectId));
+  box.innerHTML = openDaysButton(ctx, me) + agendaYearHtml(ctx, me, year, { plannedOn: (d) => planned.get(d) ?? null });
   box.querySelector('[data-confirm-run]')?.addEventListener('click', () => { try { sessionStorage.setItem(CONFIRM_RUN, '1'); } catch { /* geblokkeerd */ } });
-  box.querySelectorAll('[data-href]').forEach((tr) => tr.onclick = () => { location.hash = tr.dataset.href; });
 }
+
 
 /** Vraag van een pushmelding beantwoorden: #vraag/<id> */
 async function viewQuestion(id) {
@@ -1339,6 +1353,10 @@ async function start() {
     } catch (e) { viewWelcome(e.message); return; }
   }
 
+  {
+    const [v = '', , extra] = location.hash.slice(1).split('/');
+    if (['', 'dag', 'agenda', 'planning', 'overzicht'].includes(v) && !(v === 'dag' && extra)) history.replaceState(null, '', `${location.pathname}${location.search}#dag`);
+  }
   window.addEventListener('hashchange', route);
   // Staan de gegevens al op dit toestel: meteen tonen en op de achtergrond bijwerken
   // (wat binnenkomt, ververst het scherm vanzelf). Enkel de allereerste keer wachten.

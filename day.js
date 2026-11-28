@@ -7,7 +7,7 @@ import { confirmDialog } from './update.js';
 import { workTypeOptions, workTypeName, newProjectDialog, defaultWorkType, workTypesOf, LOAD_WORK_TYPE, SHORT_ATELIER_MIN, needsProject, workTypeNoProject } from './projects.js';
 import { parseTime, weekStart, expectedMinutes, monthDays, holidayName } from './periods.js';
 import { trackHtml, legendHtml, counterHtml, hourRange, gapsOf, dayTotals, savedDays, CAT } from './report.js';
-import { needOf, needHtml, hue, LEAVE } from './calendar.js';
+import { needOf, needHtml, hue, LEAVE, routeUrl } from './calendar.js';
 import { parseNeedLine, needKey } from './needs.js';
 
 const TRAVEL = new Set(['verplaatsing', 'woon-werk']);
@@ -462,11 +462,11 @@ const SUB = {
  * "Mee te nemen" per ingepland project: afvinken en zelf iets toevoegen.
  * Ook zonder materiaal staat er een kaart, zodat de werknemer zelf iets kan toevoegen.
  */
-export function needCardsHtml(ctx, master, username, date, { since = null, now = Date.now() } = {}) {
+export function needCardsHtml(ctx, master, username, date) {
   const planned = alive(ctx.planning().items).filter((p) => p.username === username && p.date === date);
   const leave = planned.find((p) => p.projectId === LEAVE);
-  // 3 uur na de aanvang van de werken (eerste blok van de dag) verdwijnen de projecten van Dag; voorbije dagen ook
-  if (date < today() || (since != null && now >= since + 3 * 60 * MIN)) {
+  // vandaag de hele dag zichtbaar; voorbije dagen niet meer (daar staan de uren)
+  if (date < today()) {
     return leave ? `<section class="card day-need leave"><h2>🏖 Verlof</h2><p class="muted">${esc(leave.note || 'Ingepland als niet beschikbaar.')}</p></section>` : '';
   }
   const ids = [...new Set(planned.map((p) => p.projectId))].filter((id) => id !== LEAVE);
@@ -479,7 +479,14 @@ export function needCardsHtml(ctx, master, username, date, { since = null, now =
       const has = need?.lines?.some((l) => l.description);
       const n = (need?.lines ?? []).filter((l) => l.description).length;
       const title = `${time ? `<span class="muted">${esc(time)}</span> ` : ''}${esc(projectLabel(master.projects.find((p) => p.id === id), master) || 'Project')}`;
-      const body = `${notes.map((x) => `<p class="muted small">${esc(x)}</p>`).join('')}
+      // adres, route en collega's (zoals vroeger in de planning)
+      const proj = master.projects.find((p) => p.id === id);
+      const site = master.sites.find((s) => s.id === proj?.site_id);
+      const mates = [...new Set(alive(ctx.planning().items).filter((p) => p.date === date && p.projectId === id && p.username !== username).map((p) => p.username))]
+        .map((u) => alive(master.employees).find((e) => e.username === u)?.name?.split(' ')[0] ?? u);
+      const body = `${site ? `<p class="need-site muted small">📍 ${esc(site.name)}${site.address ? ` · ${esc(site.address)}` : ''}${site.lat != null ? ` <a class="need-route" target="_blank" rel="noopener" href="${esc(routeUrl(site, ctx.prefs?.().nav ?? null))}">Route ›</a>` : ''}</p>` : ''}
+        ${mates.length ? `<p class="muted small">👷 Samen met ${esc(mates.join(', '))}</p>` : ''}
+        ${notes.map((x) => `<p class="muted small">${esc(x)}</p>`).join('')}
         ${has ? needHtml(need, { checkable: !!ctx.checks }) : '<b class="small">🧰 Mee te nemen</b>'}
         <form class="need-add" data-p="${esc(id)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Toevoegen" aria-label="Mee te nemen toevoegen, bv. 2 st kabelgoot" autocomplete="off" enterkeyhint="next"></label></form>`;
       // vandaag tot 10:00 open (materiaal inladen), daarna dicht; latere dagen open, voorbije dicht
@@ -580,7 +587,7 @@ function renderFuture(el, { ctx, username, date }) {
   const ck = needChecks(el, ctx, username, date, () => { draw(); ck.load(); });
   const draw = () => {
     const cards = needCardsHtml(ctx, master, username, date);
-    el.innerHTML = cards || `<section class="card"><p class="muted">Nog niets ingepland op deze dag.</p><a class="btn secondary" href="#planning/week/${date}">Naar de planning</a></section>`;
+    el.innerHTML = cards || `<section class="card"><p class="muted">Nog niets ingepland op deze dag.</p><a class="btn secondary" href="#agenda/week/${date}">Naar de week</a></section>`;
     ck.show();
   };
   el.onchange = (e) => { if (e.target.dataset.ck) ck.change(e.target); };
@@ -855,10 +862,8 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
         <option value="">— kies het project —</option>${dayProj.map((id) => `<option value="${esc(id)}">${label(id)}</option>`).join('')}</select>` });
   }
 
-  /** Ingepland vandaag met materiaal dat mee moet (uit de planning) */
   const neededHtml = () => {
-    const starts = segs.filter((s) => s.kind !== 'pauze').map((s) => s.start);
-    return needCardsHtml(ctx, master, username, date, { since: starts.length ? Math.min(...starts) : null });
+    return needCardsHtml(ctx, master, username, date);
   };
   /** Afgevinkt materiaal (gedeeld met wie op hetzelfde project staat) in de vakjes zetten */
   const ck = needChecks(el, ctx, username, date, () => { draw(); ck.load(); });
