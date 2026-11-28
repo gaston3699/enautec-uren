@@ -77,7 +77,15 @@ export async function initUpdates() {
   });
 
   // Regelmatig nagaan of er een nieuwe versie is
-  const check = () => registration.update().catch(() => {});
-  setInterval(check, 30 * 60000);
+  // (elke 5 minuten, bij terugkeren naar het tabblad en wanneer het venster weer de focus krijgt:
+  // op een laptop blijft het tabblad vaak gewoon open staan en wissel je enkel van programma)
+  let lastCheck = 0;
+  const check = () => {
+    if (Date.now() - lastCheck < 20000) return; // niet dubbel kort na elkaar
+    lastCheck = Date.now();
+    registration.update().catch(() => {});
+  };
+  setInterval(check, 5 * 60000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+  window.addEventListener('focus', check);
 }

@@ -1070,8 +1070,7 @@ export class Admin {
       const wrap = document.createElement('div');
       wrap.className = 'modal-backdrop';
       wrap.innerHTML = `<form class="modal plan-edit" role="dialog" aria-modal="true" aria-labelledby="peTitle">
-        <h2 id="peTitle">✎ Ingepland aanpassen</h2>
-        <p class="muted small">${esc(fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' }))}</p>
+        <h2 id="peTitle">✎ ${esc(fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h2>
         <label class="q-field"><span>Project</span><span class="sel-plus"><select name="projectId" required>${projOptions(projectId)}</select>
           <button type="button" class="round-plus" data-act="pe-new" aria-label="Nieuw project aanmaken" title="Nieuw project">+</button></span></label>
         ${personPickHtml({ name: 'who', label: 'Werknemers', empty: 'Niemand (= uitplannen)', people: emps.map((e) => ({ value: e.username, label: e.name })), selected: items.map((i) => i.username) })}
@@ -1086,8 +1085,6 @@ export class Admin {
       document.body.append(wrap);
       const f = wrap.querySelector('form');
       wireSwipe(f, (box) => box.remove());
-      // meteen zien wie er al op staat (en bijzetten of weghalen)
-      f.querySelector('.person-pick').open = true;
       const sel = f.elements.projectId;
       const mkNew = async () => {
         sel.value = projectId;
