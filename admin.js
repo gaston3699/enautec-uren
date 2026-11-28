@@ -1557,12 +1557,26 @@ export class Admin {
     ${show('onedrive') ? `<section class="card">
       <h2>OneDrive (Microsoft 365)${info('Zakelijk Microsoft-account. De verzamelserver bewaart de koppeling en kan zo bestanden uitwisselen tussen Google Drive en OneDrive. Google Drive blijft de opslag van de app.')}</h2>
       ${msErr ? `<div class="error">${esc(msErr)}</div>` : ''}
-      ${ms && !ms.configured ? '<div class="notice">Microsoft is nog niet ingesteld op de server (MS_CLIENT_ID / MS_CLIENT_SECRET). Zie HANDLEIDING.md.</div>' : ''}
-      ${ms?.M ? `<p>✔ Gekoppeld met <b>${esc(ms.M.email ?? 'Microsoft-account')}</b>${since(ms.M)}</p>` : ms ? '<p class="warn-text">Nog niet gekoppeld.</p>' : ''}
+      ${ms && !ms.configured ? '<div class="notice">Vul eerst hieronder de gegevens van de app-registratie in.</div>' : ''}
+      ${ms?.config?.secretUnreadable ? '<div class="notice">De beheersleutel is gewijzigd: vul het clientgeheim opnieuw in.</div>' : ''}
+      ${ms?.M ? `<p>✔ Gekoppeld met <b>${esc(ms.M.email ?? 'Microsoft-account')}</b>${since(ms.M)}</p>` : ms?.configured ? '<p class="warn-text">Nog niet gekoppeld.</p>' : ''}
       <div class="row">${ms?.configured ? `<button class="primary" data-act="msconnect">${ms.M ? 'Opnieuw koppelen' : 'Koppelen met OneDrive'}</button>` : ''}
         ${ms?.M ? '<button type="button" class="secondary" data-act="mstest">Verbinding testen</button><button class="link danger" data-act="msdisconnect">Ontkoppelen</button>' : ''}</div>
       <div id="msOut"></div>
-    </section>` : ''}
+    </section>
+    ${ms ? `<section class="card">
+      <h2>App-registratie (Microsoft Entra)${info('Maak in entra.microsoft.com een app-registratie (zie HANDLEIDING.md) en neem de waarden hieronder over. Het clientgeheim wordt versleuteld op de server bewaard en nooit meer getoond.')}</h2>
+      <p class="muted">Omleidings-URI (platform Web) in Entra:</p>
+      <div class="row"><code id="msRedirect">${esc(ms.redirectUri ?? '')}</code><button type="button" class="link" data-act="mscopy">Kopiëren</button></div>
+      <form class="form-grid" id="msForm" autocomplete="off">
+        <label><span>Toepassings-id (client)</span><input name="clientId" placeholder="1a2b3c4d-…" value="${esc(ms.config?.clientId ?? '')}" spellcheck="false"></label>
+        <label><span>Map-id (tenant)</span><input name="tenant" placeholder="1a2b3c4d-… of enautec.be" value="${esc(ms.config?.tenant === 'organizations' ? '' : ms.config?.tenant ?? '')}" spellcheck="false"></label>
+        <label><span>Clientgeheim (Waarde)</span><input name="secret" type="password" autocomplete="new-password" placeholder="${ms.config?.secretSet ? '•••••••• ingesteld (leeg laten = behouden)' : 'Waarde van het clientgeheim'}"></label>
+        <div><button class="primary">Opslaan</button></div>
+      </form>
+      ${ms.M ? '<p class="muted">Let op: een andere toepassings-id, tenant of een nieuw geheim verbreekt de huidige koppeling; daarna opnieuw koppelen.</p>' : ''}
+      <div id="msCfgOut"></div>
+    </section>` : ''}` : ''}
     ${show('server') ? `<section class="card">
       <h2>Verzamelserver (Cloudflare)${info(`De server ontvangt de gsm-locaties (OwnTracks) en de badges (Loxone)${google ? ' en bewaart de koppeling met Google Drive' : ''}. Het adres en de beheersleutel worden enkel op dit toestel bewaard; werknemers krijgen het adres via hun koppellink.`)}</h2>
       <form class="form-grid" id="srvForm">
@@ -1615,6 +1629,19 @@ export class Admin {
       if (!confirm('OneDrive ontkoppelen? De bestanden in OneDrive en Google Drive blijven bestaan.')) return;
       try { await this.ctx.disconnectMs(); toast('OneDrive ontkoppeld'); } catch (e) { toast(e.message, 'err'); }
       this.settings(view);
+    });
+    view.querySelector('[data-act=mscopy]')?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(view.querySelector('#msRedirect').textContent); toast('Gekopieerd', 'ok'); } catch { toast('Kopiëren lukt niet; selecteer het adres zelf.', 'err'); }
+    });
+    on('#msForm', 'onsubmit', async (e) => {
+      e.preventDefault();
+      const f = e.target.elements;
+      const o = view.querySelector('#msCfgOut');
+      try {
+        await this.ctx.saveMsConfig({ clientId: f.clientId.value.trim(), tenant: f.tenant.value.trim(), secret: f.secret.value.trim() });
+        toast('Microsoft-gegevens bewaard', 'ok');
+        this.settings(view);
+      } catch (err) { o.innerHTML = `<div class="error">${esc(err.message)}</div>`; }
     });
     view.querySelector('[data-act=mstest]')?.addEventListener('click', async () => {
       const o = view.querySelector('#msOut');

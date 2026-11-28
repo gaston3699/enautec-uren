@@ -253,6 +253,7 @@ const ctx = {
     location.assign(url);
   },
   testMs: () => serverAdmin('/api/admin/ms/test'),
+  saveMsConfig: (cfg) => serverAdmin('/api/admin/ms/config', { method: 'PUT', body: JSON.stringify(cfg) }),
   disconnectMs: () => serverAdmin('/api/admin/ms', { method: 'DELETE' }),
   loginBilling: () => {
     if (TEST || GOOGLE) return ctx.connectGoogle('B');
