@@ -115,9 +115,9 @@ export function newProjectDialog(ctx, { customerId = null, siteId = null, workTy
       <h2 id="npTitle">${offer ? 'Nieuwe offerte aanvraag' : 'Nieuw project'}${offer ? '' : info('Bestaat het project al? Kies het dan liever uit de lijst.')}</h2>
       <div class="form-grid">
         <label><span>${offer ? 'Titel' : 'Naam van het project'}</span><input name="name" required placeholder="bv. Renovatie keuken" autocomplete="off"></label>
-        <label><span>Klant</span><select name="customer"><option value="">— geen klant (bv. intern) —</option>
-          ${customers.map((c) => `<option value="${esc(c.id)}" ${c.id === customerId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-          <option value="__newcust">+ Nieuwe klant…</option></select></label>
+        <label><span>Klant</span><span class="sel-plus"><select name="customer"><option value="">— geen klant (bv. intern) —</option>
+          ${customers.map((c) => `<option value="${esc(c.id)}" ${c.id === customerId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+          <button type="button" class="round-plus" data-a="newcust" aria-label="Nieuwe klant toevoegen" title="Nieuwe klant">+</button></span></label>
         <label class="np-newcust" hidden><span>Naam van de nieuwe klant</span><input name="newCustomer" autocomplete="off" placeholder="bv. Janssens Peter"></label>
         ${offer ? '' : `<div class="seg-ctl np-billing" role="group" aria-label="Regie of op offerte"><button type="button" class="on" data-billing="regie">In regie</button><button type="button" data-billing="offerte">Op offerte</button></div>
         <label><span>Type werk</span><select name="workType">${workTypeOptions(m, workType)}</select></label>
@@ -134,18 +134,20 @@ export function newProjectDialog(ctx, { customerId = null, siteId = null, workTy
       if (b) { billing = b.dataset.billing; form.querySelectorAll('[data-billing]').forEach((x) => x.classList.toggle('on', x === b)); }
     });
     // nieuwe klant: naam invullen
-    form.elements.customer.addEventListener('change', () => {
-      const nw = form.elements.customer.value === '__newcust';
+    // nieuwe klant: het bolletje + naast de klant toont het veld voor de naam
+    const showNew = (nw) => {
       form.querySelector('.np-newcust').hidden = !nw;
       form.elements.newCustomer.required = nw;
-      if (nw) form.elements.newCustomer.focus();
-    });
+      if (nw) { form.elements.customer.value = ''; form.elements.newCustomer.focus(); }
+    };
+    form.querySelector('[data-a=newcust]').addEventListener('click', (e) => { e.preventDefault(); showNew(form.querySelector('.np-newcust').hidden); });
+    form.elements.customer.addEventListener('change', () => { if (form.elements.customer.value) showNew(false); });
     form.onsubmit = (e) => {
       e.preventDefault();
       const name = form.elements.name.value.trim();
       if (!name) return;
       let cid = form.elements.customer.value || null;
-      if (cid === '__newcust') {
+      if (!form.querySelector('.np-newcust').hidden) {
         const cn = form.elements.newCustomer.value.trim();
         if (!cn) return;
         cid = createCustomer(ctx, cn).id;
@@ -178,9 +180,9 @@ export function editProjectDialog(ctx, projectId) {
       <h2 id="epTitle">✎ ${offer ? 'Offerte' : 'Project'} aanpassen</h2>
       <div class="form-grid">
         <label><span>${offer ? 'Titel' : 'Naam van het project'}</span><input name="name" required value="${esc(p.name ?? '')}" autocomplete="off"></label>
-        <label><span>Klant</span><select name="customer"><option value="">— geen klant (bv. intern) —</option>
-          ${customers.map((c) => `<option value="${esc(c.id)}" ${c.id === p.customer_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-          <option value="__newcust">+ Nieuwe klant…</option></select></label>
+        <label><span>Klant</span><span class="sel-plus"><select name="customer"><option value="">— geen klant (bv. intern) —</option>
+          ${customers.map((c) => `<option value="${esc(c.id)}" ${c.id === p.customer_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+          <button type="button" class="round-plus" data-a="newcust" aria-label="Nieuwe klant toevoegen" title="Nieuwe klant">+</button></span></label>
         <label class="np-newcust" hidden><span>Naam van de nieuwe klant</span><input name="newCustomer" autocomplete="off" placeholder="bv. Janssens Peter"></label>
         ${offer ? '' : `<div class="seg-ctl np-billing" role="group" aria-label="Regie of op offerte"><button type="button" class="${p.billing !== 'offerte' ? 'on' : ''}" data-billing="regie">In regie</button><button type="button" class="${p.billing === 'offerte' ? 'on' : ''}" data-billing="offerte">Op offerte</button></div>
         <label><span>Projectcode (mag leeg)</span><input name="code" value="${esc(p.code ?? '')}" autocomplete="off"></label>`}
@@ -195,18 +197,20 @@ export function editProjectDialog(ctx, projectId) {
       const b = e.target.closest('[data-billing]');
       if (b) { billing = b.dataset.billing; form.querySelectorAll('[data-billing]').forEach((x) => x.classList.toggle('on', x === b)); }
     });
-    form.elements.customer.addEventListener('change', () => {
-      const nw = form.elements.customer.value === '__newcust';
+    // nieuwe klant: het bolletje + naast de klant toont het veld voor de naam
+    const showNew = (nw) => {
       form.querySelector('.np-newcust').hidden = !nw;
       form.elements.newCustomer.required = nw;
-      if (nw) form.elements.newCustomer.focus();
-    });
+      if (nw) { form.elements.customer.value = ''; form.elements.newCustomer.focus(); }
+    };
+    form.querySelector('[data-a=newcust]').addEventListener('click', (e) => { e.preventDefault(); showNew(form.querySelector('.np-newcust').hidden); });
+    form.elements.customer.addEventListener('change', () => { if (form.elements.customer.value) showNew(false); });
     form.onsubmit = (e) => {
       e.preventDefault();
       const name = form.elements.name.value.trim();
       if (!name) return;
       let cid = form.elements.customer.value || null;
-      if (cid === '__newcust') {
+      if (!form.querySelector('.np-newcust').hidden) {
         const cn = form.elements.newCustomer.value.trim();
         if (!cn) return;
         cid = createCustomer(ctx, cn).id;

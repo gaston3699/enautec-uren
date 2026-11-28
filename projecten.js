@@ -104,14 +104,52 @@ async function usedOf(ctx, pid) {
     for (const mo of months) {
       const reg = ctx.store.get(PATHS.reg(mo, e.username), null);
       for (const [date, d] of Object.entries(reg?.days ?? {})) {
-        for (const mat of d.material ?? []) if (mat.projectId === pid && mat.description) rows.push({ date, who: e.name ?? e.username, ...mat });
+        for (const mat of d.material ?? []) if (mat.projectId === pid && mat.description) rows.push({ date, who: e.name ?? e.username, owner: e.username, ...mat });
       }
     }
   }
   return rows;
 }
 
-function usedHtml(rows) {
+/**
+ * Op welke dagen werkte deze persoon aan het project (uren of materiaal op dat project)?
+ * Enkel het materiaal van die dagen mag hij aanpassen of wissen (ook dat van collega's).
+ */
+function workedDays(ctx, username, pid) {
+  const days = new Set();
+  for (let i = 0; i < 12; i++) {
+    const mo = shiftMonth(today().slice(0, 7), -i);
+    const reg = ctx.store.get(PATHS.reg(mo, username), null);
+    for (const [date, d] of Object.entries(reg?.days ?? {})) {
+      if ((d.segments ?? []).some((x) => x.projectId === pid) || (d.material ?? []).some((x) => x.projectId === pid)) days.add(date);
+    }
+  }
+  return days;
+}
+
+/** Eén regel gebruikt materiaal aanpassen of wissen, in de uren van wie het ingaf */
+export function changeUsed(ctx, { owner, date, id }, fn) {
+  const mo = date.slice(0, 7);
+  ctx.store.change(PATHS.reg(mo, owner), { username: owner, month: mo, days: {} }, (reg) => {
+    const d = reg.days?.[date];
+    if (!d) return;
+    d.material = fn([...(d.material ?? [])], id);
+    d.updated = Date.now();
+  });
+}
+
+/** Weggeveegde regel gebruikt materiaal: weg, met ongedaan maken */
+export function deleteUsed(ctx, box, redraw) {
+  const key = { owner: box.dataset.owner, date: box.dataset.date, id: box.dataset.usedId };
+  let gone = null; let at = -1;
+  changeUsed(ctx, key, (list, id) => { at = list.findIndex((x) => x.id === id); if (at >= 0) [gone] = list.splice(at, 1); return list; });
+  redraw();
+  if (gone) {
+    toast(`${gone.description} gewist`, '', { label: 'Ongedaan maken', fn: () => { changeUsed(ctx, key, (list) => { list.splice(Math.max(0, at), 0, gone); return list; }); redraw(); } });
+  }
+}
+
+function usedHtml(rows, canEdit = () => false) {
   if (!rows.length) return '<p class="muted small">Nog niets gebruikt op dit project.</p>';
   const groups = new Map();
   for (const r of rows) {
@@ -122,7 +160,16 @@ function usedHtml(rows) {
   }
   return `<div class="pp-used-list">${[...groups.values()].sort((a, b) => a.description.localeCompare(b.description, 'nl')).map((g) => `<details class="pp-used-row">
       <summary><span>${esc(g.description)}</span><b>${String(Math.round(g.qty * 100) / 100).replace('.', ',')} ${esc(g.unit)}</b></summary>
-      <ul>${g.rows.sort((a, b) => b.date.localeCompare(a.date)).map((r) => `<li>${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))} · ${esc(r.who)} · ${esc(needLine(r))}${(r.photos ?? []).map((p) => ` <button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('')}</li>`).join('')}</ul></details>`).join('')}</div>`;
+      <ul>${g.rows.sort((a, b) => b.date.localeCompare(a.date)).map((r) => {
+        const txt = `${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))} · ${esc(r.who)}`;
+        const photos = (r.photos ?? []).map((p) => ` <button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('');
+        // wie die dag aan het project werkte: aantal aanpassen en opzij vegen = wissen
+        if (r.id && canEdit(r.date)) {
+          return `<li class="mat-swipe can-swipe pp-used-line" data-owner="${esc(r.owner)}" data-date="${esc(r.date)}" data-used-id="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
+            <div class="swipe-row pp-used-edit"><span>${txt}</span><input class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" value="${r.qty ?? ''}" data-pp="used-qty" aria-label="Aantal"><span class="muted">${esc(r.unit ?? '')}</span>${photos}</div></li>`;
+        }
+        return `<li>${txt} · ${esc(needLine(r))}${photos}</li>`;
+      }).join('')}</ul></details>`).join('')}</div>`;
 }
 
 // ---------- Acties (projectpagina én Dag) ----------
@@ -138,7 +185,8 @@ export function wireProjectPanel(el, ctx, { redraw }) {
     const body = details.querySelector('.pp-used-body');
     if (!body || body.dataset.loaded) return;
     body.dataset.loaded = '1';
-    body.innerHTML = usedHtml(await usedOf(ctx, body.dataset.pid));
+    const mine = workedDays(ctx, me, body.dataset.pid);
+    body.innerHTML = usedHtml(await usedOf(ctx, body.dataset.pid), (date) => mine.has(date));
     loadPhotos(ctx, body);
   };
   const onSubmit = async (e) => {
@@ -239,6 +287,12 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       });
       toast(a === 'stock-ordered' ? (on ? 'Besteld: staat morgen bij "Besteld"' : 'Terug te bestellen') : (on ? 'Binnen: verdwijnt morgen uit de lijst' : 'Nog niet binnen'), 'ok');
       return redraw();
+    }
+    if (a === 'used-qty') {
+      const li = t.closest('[data-used-id]');
+      changeUsed(ctx, { owner: li.dataset.owner, date: li.dataset.date, id: li.dataset.usedId }, (list, id) => list.map((x) => (x.id === id ? { ...x, qty: t.value === '' ? null : Number(t.value) } : x)));
+      toast('Aantal aangepast', 'ok');
+      return;
     }
     if (a === 'need-done' || a === 'need-qty') {
       const pid = t.closest('[data-project], [data-need-pid]')?.dataset.project ?? t.closest('[data-need-pid]')?.dataset.needPid;
@@ -386,6 +440,7 @@ export function renderProjects(el, { ctx }) {
   wireProjectPanel(el, ctx, { redraw });
   // materiaal nodig: opzij vegen = weg uit de lijst van het project
   wireSwipe(el, (box) => {
+    if (box.dataset.usedId) return deleteUsed(ctx, box, redraw);
     const pid = box.closest('[data-project]')?.dataset.project;
     const k = box.dataset.key;
     if (!pid || !k) return;

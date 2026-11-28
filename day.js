@@ -9,7 +9,7 @@ import { parseTime, weekStart, expectedMinutes, monthDays, holidayName } from '.
 import { trackHtml, legendHtml, counterHtml, hourRange, gapsOf, dayTotals, savedDays, CAT } from './report.js';
 import { needOf, needHtml, hue, LEAVE, routeUrl, addProjectNeed } from './calendar.js';
 import { parseNeedLine, needKey } from './needs.js';
-import { todoSectionHtml, usedSectionHtml, wireProjectPanel } from './projecten.js';
+import { todoSectionHtml, usedSectionHtml, wireProjectPanel, deleteUsed } from './projecten.js';
 
 const TRAVEL = new Set(['verplaatsing', 'woon-werk']);
 const WORKLIKE = new Set(['werk', 'atelier', 'leverancier']);
@@ -594,6 +594,8 @@ function renderFuture(el, { ctx, username, date }) {
     el.innerHTML = cards || `<section class="card"><p class="muted">Nog niets ingepland op deze dag.</p><a class="btn secondary" href="#agenda/week/${date}">Naar de week</a></section>`;
     ck.show();
     wireProjectPanel(el, ctx, { redraw: () => { draw(); ck.load(); } });
+    // gebruikt materiaal: opzij vegen = wissen (enkel waar je die dag aan het project werkte)
+    wireSwipe(el, (box) => { if (box.dataset.usedId) deleteUsed(ctx, box, () => { draw(); ck.load(); }); });
   };
   el.onchange = (e) => { if (e.target.dataset.ck) ck.change(e.target); };
   el.onclick = null;
@@ -1294,7 +1296,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     persistSegments(); draw();
     toast('Regel gewist', '', { label: 'Ongedaan maken', fn: () => { segs = before; persistSegments(); draw(); } });
   }
-  if (!readonly) wireSwipe(el, (box) => (box.dataset.row != null ? delRow(box.dataset.row) : delMat(Number(box.dataset.m))));
+  if (!readonly) wireSwipe(el, (box) => (box.dataset.usedId ? deleteUsed(ctx, box, () => draw()) : box.dataset.row != null ? delRow(box.dataset.row) : delMat(Number(box.dataset.m))));
 
   el.onclick = (e) => {
     const btn = e.target.closest('[data-act]');

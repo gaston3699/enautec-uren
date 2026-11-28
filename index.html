@@ -618,6 +618,10 @@ main:has(.plan-admin) { max-width: 1400px; }
 .pp-used-row > summary::-webkit-details-marker { display: none; }
 .pp-used-row ul { margin: 0 0 8px; padding-left: 14px; color: var(--muted); font-size: 13px; }
 .pp-photos { margin: 10px 0; }
+.pp-used-row ul:has(.pp-used-line) { padding-left: 0; }
+.pp-used-line { list-style: none; }
+.pp-used-edit { display: grid; grid-template-columns: 1fr 4em 2.4em; align-items: center; gap: 6px; padding: 2px 0 2px 14px; color: var(--muted); font-size: 13px; }
+.pp-used-qty { text-align: right; min-height: 32px !important; padding: 2px 4px !important; border: 0 !important; background: transparent !important; font-size: 15px; color: var(--fg); }
 .pp-accept { width: 100%; margin-top: 10px; }
 .pp-stock .pp-h { margin-bottom: 4px; }
 .pp-stock .todo-item { grid-template-columns: 26px 1fr auto; }
@@ -641,7 +645,8 @@ body.admin-mode #nav a { font-size: 10px; min-width: 0; white-space: nowrap; }
 /* pop-up pauze bij bevestigen */
 .pause-dialog .pz-head, .pause-dialog .pz-row { display: grid; grid-template-columns: 1fr 1fr 32px; gap: 8px; align-items: center; }
 .pause-dialog .pz-row { margin: 6px 0; }
-.pause-dialog .pz-row input, .pause-dialog .pz-row select { width: 100%; min-width: 0; }
+.pause-dialog .pz-row input, .pause-dialog .pz-row select { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; margin: 0; }
+.pause-dialog .pz-row input[type=time] { -webkit-appearance: none; appearance: none; display: block; text-align: left; }
 .mat-add { display: flex; align-items: center; gap: 10px; width: 100%; background: none !important; border: 0; box-shadow: none; padding: 8px 0; margin: 0; color: var(--muted); font: inherit; font-weight: 400; cursor: pointer; justify-content: flex-start; min-height: 0; }
 .mat-add:hover .need-plus { opacity: 1; border-color: var(--accent); }
 .blk-mat > b.small { display: block; margin-bottom: 2px; }
@@ -1155,7 +1160,8 @@ details.fold > .fold-body { padding-top: 6px; }
 @media (max-width: 640px) {
   .modal-backdrop:not(.photo-view) { align-items: flex-end; padding: 0; }
   .modal-backdrop:not(.photo-view) > .modal { max-width: none; border-radius: 14px 14px 0 0; padding: 26px 18px calc(18px + env(safe-area-inset-bottom));
-    max-height: 92vh; overflow-y: auto; animation: sheetUp .28s cubic-bezier(.2,.9,.3,1); position: relative; }
+    max-height: calc(92dvh - var(--kb, 0px)); overflow-y: auto; animation: sheetUp .28s cubic-bezier(.2,.9,.3,1); position: relative;
+    margin-bottom: var(--kb, 0px); transition: margin-bottom .15s; }
   .modal-backdrop:not(.photo-view) > .modal::before { content: ''; position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: 36px; height: 5px; border-radius: 3px; background: var(--fill-strong); }
   .modal-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .modal-actions > :only-child { grid-column: 1 / -1; }

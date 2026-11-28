@@ -41,7 +41,23 @@ const $nav = document.getElementById('nav');
 {
   const typing = (el) => el?.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]), textarea, select, [contenteditable=true]');
   const touch = () => matchMedia('(pointer: coarse)').matches;
-  document.addEventListener('focusin', (e) => { if (touch() && typing(e.target)) document.body.classList.add('typing'); });
+  document.addEventListener('focusin', (e) => {
+    if (touch() && typing(e.target)) document.body.classList.add('typing');
+    // in een venster: het veld in beeld houden boven het toetsenbord
+    if (touch() && typing(e.target) && e.target.closest('.modal')) setTimeout(() => e.target.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300);
+  });
+  // hoogte van het toetsenbord (iPhone): vensters onderaan schuiven erboven (CSS --kb)
+  const vv = window.visualViewport;
+  if (vv) {
+    const kb = () => document.documentElement.style.setProperty('--kb', `${Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop))}px`);
+    vv.addEventListener('resize', kb);
+    vv.addEventListener('scroll', kb);
+  }
+  // overal dezelfde toets op het toetsenbord: het blauwe vinkje ("klaar"), niet ↵ of ›
+  const DONE_SEL = 'input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=button]):not([type=submit]):not([type=range]):not([type=color])';
+  const markDone = (root) => { if (root.matches?.(DONE_SEL)) root.setAttribute('enterkeyhint', 'done'); root.querySelectorAll?.(DONE_SEL).forEach((i) => i.setAttribute('enterkeyhint', 'done')); };
+  markDone(document.body);
+  new MutationObserver((list) => { for (const r of list) for (const n of r.addedNodes) if (n.nodeType === 1) markDone(n); }).observe(document.body, { childList: true, subtree: true });
   document.addEventListener('focusout', () => setTimeout(() => { if (!typing(document.activeElement)) document.body.classList.remove('typing'); }, 60));
 }
 
