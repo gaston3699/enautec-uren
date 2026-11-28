@@ -7,13 +7,14 @@ import { fmtDate, localDate, today } from './time.js';
 import { shiftMonth } from './periods.js';
 import { newProjectDialog, needsConfirm, editProjectDialog } from './projects.js';
 import { confirmDialog } from './update.js';
-import { todoItems, change as changeTodos, titleOf, detailsOf, notesOrder, openDetail, uploadPhotos, loadPhotos, showPhoto, summarize, STOCK, OFFER } from './todo.js';
+import { todoItems, waitsForConfirm, selfConfirmed, change as changeTodos, titleOf, detailsOf, notesOrder, openDetail, uploadPhotos, loadPhotos, showPhoto, summarize, STOCK, OFFER } from './todo.js';
 import { projectNeedLines, setProjectNeed, addProjectNeed, needLine, needKey } from './calendar.js';
 import { parseNeedLine } from './needs.js';
 
 let tab = 'actueel';      // offerte | actueel | stock
 let query = '';
 let openPid = null;       // project dat openstaat (accordeon)
+let adminMode = false;    // beheer: afgevinkte puntjes en nieuwe projecten bevestigen
 
 const when = (ts) => (ts ? fmtDate(localDate(ts), { day: 'numeric', month: 'short' }) : '');
 const nameOf = (m, u) => alive(m.employees).find((e) => e.username === u)?.name ?? u ?? '';
@@ -24,7 +25,11 @@ const isStock = (t) => (t.kind ?? 'taak') === 'tekort';
 const meOf = (ctx) => ctx.me?.()?.username ?? null;
 
 /** Open ToDo's van een project (geen bestellingen) */
-const todosOf = (ctx, pid) => todoItems(ctx).filter((t) => t.projectId === pid && !t.confirmed && !isStock(t));
+// afgevinkt door een beheerder met het vinkje = meteen in orde (niet meer tonen)
+const todosOf = (ctx, pid) => todoItems(ctx).filter((t) => t.projectId === pid && !t.confirmed && !isStock(t) && !(t.done && selfConfirmed(ctx, t.done_by)));
+/** Wat er bij een project nog bevestigd moet worden (beheer): afgevinkte puntjes, of het project zelf is nieuw */
+const toConfirmOf = (ctx, pid) => todoItems(ctx).filter((t) => t.projectId === pid && waitsForConfirm(ctx, t)).length
+  + (ctx.master().projects.find((p) => p.id === pid)?.pending ? 1 : 0);
 
 // ---------- Stukken van een project (ook voor Dag) ----------
 
@@ -36,7 +41,7 @@ export function todoSectionHtml(ctx, pid, { key = pid, open = true } = {}) {
   const body = `${list.length ? `<ul class="todo-list">${list.map((t) => `<li class="todo-item ${t.done ? 'done' : ''}" data-todo="${esc(t.id)}">
       <input type="checkbox" class="round-check" data-pp="todo-toggle" ${t.done ? 'checked' : ''} aria-label="Afvinken">
       <button type="button" class="todo-title" data-pp="todo-open">${esc(titleOf(t))}${(t.photos ?? []).length ? ` <span class="todo-badge">📷 ${(t.photos ?? []).length}</span>` : ''}${detailsOf(t) ? ' <span class="todo-badge">📝</span>' : ''}
-        <small class="todo-meta">${t.done ? `✓ ${esc(initials(nameOf(m, t.done_by)))} · te bevestigen` : `${esc(initials(nameOf(m, t.by)))}${t.at ? ` · ${esc(when(t.at))}` : ''}`}</small></button>
+        <small class="todo-meta">${t.done ? `✓ ${esc(initials(nameOf(m, t.done_by)))} · te bevestigen${adminMode ? '</small></button><span class="row pp-ok"><button type="button" class="primary small" data-pp="todo-confirm">✔ Bevestigen</button><button type="button" class="secondary small" data-pp="todo-reopen">Terug open</button></span><small hidden>' : ''}` : `${esc(initials(nameOf(m, t.by)))}${t.at ? ` · ${esc(when(t.at))}` : ''}`}</small></button>
     </li>`).join('')}</ul>` : ''}
     <form class="todo-add pp-todo-add" data-pid="${esc(pid)}"><span class="round-check ghost" aria-hidden="true"></span><input name="t" maxlength="2000" placeholder="Nieuw puntje" autocomplete="off" aria-label="Puntje toevoegen"></form>`;
   return fold(`pp-todo-${key}`, '✅ ToDo\'s', body, { open, extra: n ? String(n) : '', cls: 'pp-sec' });
@@ -78,7 +83,7 @@ function panelHtml(ctx, pid) {
   const p = ctx.master().projects.find((x) => x.id === pid);
   if (pid === OFFER) return todoSectionHtml(ctx, pid, { key: `p-${pid}` });
   return `<div class="pp-top">${isOffer(p) ? '<span></span>' : `<p class="pp-billing muted small">${p?.billing === 'offerte' ? '📄 Op offerte' : '🕒 In regie'}</p>`}
-      <button type="button" class="link small" data-pp="proj-edit">✎ Aanpassen</button></div>
+      <span class="row">${adminMode && p?.pending ? '<button type="button" class="primary small" data-pp="proj-confirm">✔ Project bevestigen</button>' : ''}<button type="button" class="link small" data-pp="proj-edit">✎ Aanpassen</button></span></div>
     ${needSectionHtml(ctx, pid, { key: `p-${pid}` })}
     ${todoSectionHtml(ctx, pid, { key: `p-${pid}` })}
     ${isOffer(p) ? '' : usedSectionHtml(ctx, pid, { key: `p-${pid}` })}
@@ -252,6 +257,30 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       });
       return;
     }
+    if (a === 'todo-confirm' || a === 'todo-reopen') {
+      const id = e.target.closest('[data-todo]').dataset.todo;
+      changeTodos(ctx, (doc) => {
+        const x = doc.items.find((i) => i.id === id);
+        if (!x) return;
+        if (a === 'todo-confirm') Object.assign(x, { confirmed: true, confirmed_by: me, confirmed_at: Date.now() });
+        else Object.assign(x, { done: false, done_by: null, done_at: null });
+        x.updated = Date.now();
+      });
+      toast(a === 'todo-confirm' ? 'Bevestigd' : 'Terug open gezet', 'ok');
+      return redraw();
+    }
+    if (a === 'proj-confirm') {
+      const pid = e.target.closest('[data-project]')?.dataset.project;
+      ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => {
+        const p = mm.projects.find((x) => x.id === pid);
+        if (!p) return;
+        delete p.pending; p.updated = Date.now();
+        const c = mm.customers.find((x) => x.id === p.customer_id);
+        if (c?.pending) { delete c.pending; c.updated = Date.now(); }
+      });
+      toast('Project bevestigd', 'ok');
+      return redraw();
+    }
     if (a === 'proj-edit') {
       const pid = e.target.closest('[data-project]')?.dataset.project;
       editProjectDialog(ctx, pid).then((ok) => { if (ok) { toast('Project aangepast', 'ok'); redraw(); } });
@@ -270,8 +299,9 @@ export function wireProjectPanel(el, ctx, { redraw }) {
     if (a === 'todo-toggle') {
       const id = t.closest('[data-todo]').dataset.todo;
       const on = t.checked;
-      changeTodos(ctx, (doc) => { const x = doc.items.find((i) => i.id === id); if (x) Object.assign(x, on ? { done: true, done_by: me, done_at: Date.now() } : { done: false, done_by: null, done_at: null }, { updated: Date.now() }); });
-      if (on) toast('Afgevinkt: de beheerder bevestigt nog', 'ok');
+      const self = selfConfirmed(ctx, me);
+      changeTodos(ctx, (doc) => { const x = doc.items.find((i) => i.id === id); if (x) Object.assign(x, on ? { done: true, done_by: me, done_at: Date.now(), ...(self ? { confirmed: true, confirmed_by: me, confirmed_at: Date.now() } : {}) } : { done: false, done_by: null, done_at: null }, { updated: Date.now() }); });
+      if (on) toast(self ? 'Afgevinkt' : 'Afgevinkt: de beheerder bevestigt nog', 'ok');
       setTimeout(redraw, on ? 600 : 0);
       return;
     }
@@ -355,7 +385,8 @@ export function stockLists(items, t0, dayOf = (ts) => (ts ? localDate(ts) : null
 
 // ---------- Het tabblad Projecten ----------
 
-export function renderProjects(el, { ctx }) {
+export function renderProjects(el, { ctx, admin = false }) {
+  adminMode = admin;
   const m = ctx.master();
   const t0 = today();
   const items = todoItems(ctx);
@@ -387,14 +418,17 @@ export function renderProjects(el, { ctx }) {
       || projectNeedLines(planning, p.id, { from: t0 }).length || plannedFrom.has(p.id) || (p.created_at ?? 0) > recent;
     const rows = list.map((p) => ({ id: p.id, label: labelOf(m, p.id), rel: relevant(p) }));
     if (offer && items.some((t) => t.projectId === OFFER && !t.confirmed)) rows.push({ id: OFFER, label: labelOf(m, OFFER), rel: true });
-    rows.sort((a, b) => a.label.localeCompare(b.label, 'nl'));
+    const nextPlan = new Map();
+    for (const it of alive(planning.items)) if (it.date >= t0 && (!nextPlan.has(it.projectId) || it.date < nextPlan.get(it.projectId))) nextPlan.set(it.projectId, it.date);
+    for (const r of rows) { r.conf = adminMode ? toConfirmOf(ctx, r.id) : 0; r.next = nextPlan.get(r.id) ?? null; if (r.conf) r.rel = true; }
+    rows.sort((a, b) => (b.conf > 0) - (a.conf > 0) || (a.next ? 0 : 1) - (b.next ? 0 : 1) || (a.next && b.next ? a.next.localeCompare(b.next) : 0) || a.label.localeCompare(b.label, 'nl'));
     body = rows.length ? `<div class="todo-groups">${rows.map((r) => {
       const isOpen = r.id === openPid;
       const nt = todosOf(ctx, r.id).filter((t) => !t.done).length;
       const nn = projectNeedLines(planning, r.id, { from: t0 }).length;
-      return `<section class="todo-project ${isOpen ? 'open' : ''}" data-project="${esc(r.id)}" data-label="${esc(r.label.toLowerCase())}" data-rel="${r.rel ? 1 : 0}">
+      return `<section class="todo-project ${isOpen ? 'open' : ''} ${r.conf ? 'pp-confirm' : ''}" data-project="${esc(r.id)}" data-label="${esc(r.label.toLowerCase())}" data-rel="${r.rel ? 1 : 0}">
         <button type="button" class="todo-head-btn" data-act="fold" aria-expanded="${isOpen}">
-          <span class="todo-pname">${esc(r.label)}</span>${nn ? `<span class="todo-count" title="Materiaal nodig">🧰 ${nn}</span>` : ''}${nt ? `<span class="todo-count" title="Open puntjes">${nt}</span>` : ''}<span class="chev" aria-hidden="true">›</span></button>
+          <span class="todo-pname">${esc(r.label)}</span>${r.conf ? `<i class="nav-badge inline" title="Te bevestigen">${r.conf}</i>` : ''}${r.next ? `<small class="pp-next muted">${esc(fmtDate(r.next, { weekday: 'short', day: 'numeric', month: 'short' }))}</small>` : ''}${nn ? `<span class="todo-count" title="Materiaal nodig">🧰 ${nn}</span>` : ''}${nt ? `<span class="todo-count" title="Open puntjes">${nt}</span>` : ''}<span class="chev" aria-hidden="true">›</span></button>
         ${isOpen ? `<div class="pp-panel">${panelHtml(ctx, r.id)}</div>` : ''}
       </section>`;
     }).join('')}</div><p class="muted small center" id="ppNoMatch" hidden>Geen project gevonden.</p>`
@@ -406,7 +440,7 @@ export function renderProjects(el, { ctx }) {
       <button type="button" class="fab-add" id="ppNew" aria-label="${tab === 'offerte' ? 'Nieuwe offerte' : tab === 'stock' ? 'Bij te bestellen toevoegen' : 'Nieuw project'}">+</button></div>
     ${body}`;
 
-  const redraw = () => renderProjects(el, { ctx });
+  const redraw = () => renderProjects(el, { ctx, admin });
   // zoeken: zonder zoekterm enkel de relevante projecten, met zoekterm alles wat past
   const filter = () => {
     const q = query.trim().toLowerCase();

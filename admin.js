@@ -191,33 +191,10 @@ export class Admin {
       .catch((e) => { view.innerHTML = `<div class="card error">${esc(e.message)}</div>`; });
   }
 
-  /** Projecten (beheer): de afgevinkte ToDo's bevestigen of terug open zetten, daaronder het gewone scherm */
+  /** Projecten (beheer): zelfde scherm als de werknemer; wat te bevestigen is staat rood bovenaan */
   projectsView(view) {
-    const m = this.ctx.master();
-    const waiting = todoItems(this.ctx).filter((t) => t.done && !t.confirmed).sort((a, b) => (b.done_at ?? 0) - (a.done_at ?? 0));
-    const name = (u) => alive(m.employees).find((e) => e.username === u)?.name ?? u ?? '';
-    const label = (id) => projectLabel(m.projects.find((p) => p.id === id), m) || (id === '__stock' ? 'Stock' : 'Offertes');
-    view.innerHTML = `${waiting.length ? `<section class="card"><h2>Afgevinkt, te bevestigen <span class="tab-badge">${waiting.length}</span></h2>
-      <ul class="todo-list">${waiting.map((t) => `<li class="todo-item done adm-confirm" data-id="${esc(t.id)}">
-        <span><b>${esc(label(t.projectId))}</b><br>${esc(t.title || t.text || '')}</span>
-        <small class="muted">afgevinkt door ${esc(name(t.done_by))}</small>
-        <span class="row"><button class="primary small" data-ok="confirm">✔ Bevestigen</button><button class="secondary small" data-ok="reopen">Terug open</button></span></li>`).join('')}</ul></section>` : ''}
-      <div class="pp-root"></div>`;
-    view.querySelectorAll('[data-ok]').forEach((b) => b.onclick = () => {
-      const id = b.closest('[data-id]').dataset.id;
-      const act = b.dataset.ok;
-      this.ctx.store.change(PATHS.todos, { items: [] }, (doc) => {
-        const t = (doc.items ?? []).find((x) => x.id === id);
-        if (!t) return;
-        if (act === 'confirm') Object.assign(t, { confirmed: true, confirmed_by: this.ctx.me?.()?.username ?? 'beheerder', confirmed_at: Date.now() });
-        else Object.assign(t, { done: false, done_by: null, done_at: null });
-        t.updated = Date.now();
-      });
-      toast(act === 'confirm' ? 'Bevestigd' : 'Terug open gezet', 'ok');
-      this.ctx.refreshNav?.();
-      this.projectsView(view);
-    });
-    renderProjects(view.querySelector('.pp-root'), { ctx: this.ctx });
+    view.innerHTML = '<div class="pp-root"></div>';
+    renderProjects(view.firstElementChild, { ctx: this.ctx, admin: true });
   }
 
   // ---------- Stamgegevens ----------

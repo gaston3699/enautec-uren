@@ -53,7 +53,12 @@ export function todoItems(ctx) {
 }
 
 /** Aantal puntjes dat op bevestiging van de beheerder wacht */
-export const todoToConfirm = (ctx) => todoItems(ctx).filter((t) => t.done && !t.confirmed).length;
+/** Afgevinkt door een beheerder met "Nieuwe projecten zonder bevestiging": hoeft niet meer bevestigd te worden */
+const yes = (v) => v === true || v === 1 || v === 'true';
+export const selfConfirmed = (ctx, u) => { const e = alive(ctx.master().employees ?? []).find((x) => x.username === u); return !!e && yes(e.is_admin) && yes(e.no_confirm_projects); };
+/** Wacht dit puntje nog op bevestiging van de beheerder? */
+export const waitsForConfirm = (ctx, t) => !!t.done && !t.confirmed && !selfConfirmed(ctx, t.done_by);
+export const todoToConfirm = (ctx) => todoItems(ctx).filter((t) => waitsForConfirm(ctx, t)).length;
 
 // ---------- Foto's ----------
 /** Foto verkleinen (max. 1600 px, JPEG) zodat ze snel uploadt */
