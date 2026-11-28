@@ -98,6 +98,52 @@ export function stopDialog({ title = 'Stopuur', text = '', value = '', busy = tr
   });
 }
 
+/**
+ * Pauzes bij het bevestigen van de dag (pop-up): standaard om 12:00 met de standaardpauze,
+ * begin en duur aan te passen, extra pauzes toe te voegen (standaard 15 min om 17:00).
+ * Geeft [{ start: 'HH:MM', min }] terug, of null bij Annuleren (dan is de dag niet bevestigd).
+ */
+export function pauseDialog({ pauses = [] } = {}) {
+  const MINS = [5, 10, 15, 20, 30, 45, 60, 75, 90, 120];
+  const row = (p) => `<div class="pz-row"><input type="time" step="300" class="pz-start" value="${esc(p.start)}" aria-label="Begin van de pauze">
+    <select class="pz-min" data-native aria-label="Duur">${[...new Set([...MINS, p.min])].sort((a, b) => a - b).map((m) => `<option value="${m}" ${m === p.min ? 'selected' : ''}>${fmtHours(m)}</option>`).join('')}</select>
+    <button type="button" class="link danger pz-del" aria-label="Pauze weghalen">✕</button></div>`;
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-backdrop';
+    wrap.innerHTML = `<div class="modal pause-dialog" role="dialog" aria-modal="true" aria-labelledby="pzTitle">
+      <h2 id="pzTitle">☕ Pauze</h2>
+      <p class="muted">Klopt je pauze? Pas het begin of de duur aan, of voeg een extra pauze toe. Daarna is je dag bevestigd.</p>
+      <div class="pz-head muted small"><span>Begin</span><span>Duur</span><span></span></div>
+      <div class="pz-list">${pauses.map(row).join('')}</div>
+      <p class="pz-none muted small" ${pauses.length ? 'hidden' : ''}>Geen pauze vandaag.</p>
+      <button type="button" class="mat-add" data-a="add"><span class="need-plus" aria-hidden="true">+</span>Pauze toevoegen</button>
+      <div class="row modal-actions"><button class="secondary" data-a="cancel">Annuleren</button><button class="primary" data-a="ok">Dag bevestigen</button></div></div>`;
+    const list = wrap.querySelector('.pz-list');
+    const sync = () => { wrap.querySelector('.pz-none').hidden = !!list.children.length; };
+    const done = (v) => { wrap.remove(); resolve(v); };
+    wrap.addEventListener('click', (e) => {
+      if (e.target === wrap) return done(null);
+      if (e.target.closest('.pz-del')) { e.target.closest('.pz-row').remove(); sync(); return; }
+      const a = e.target.closest('[data-a]')?.dataset.a;
+      if (a === 'cancel') done(null);
+      else if (a === 'add') {
+        // extra pauze: standaard 15 minuten om 17:00 (of een uur na de vorige als die later is)
+        const last = [...list.querySelectorAll('.pz-start')].map((i) => i.value).filter(Boolean).sort().at(-1);
+        const start = last && last >= '17:00' ? `${String(Math.min(23, Number(last.slice(0, 2)) + 1)).padStart(2, '0')}:00` : '17:00';
+        list.insertAdjacentHTML('beforeend', row({ start, min: 15 }));
+        sync();
+      } else if (a === 'ok') {
+        const out = [...list.querySelectorAll('.pz-row')].map((r) => ({ start: r.querySelector('.pz-start').value, min: Number(r.querySelector('.pz-min').value) }));
+        const bad = [...list.querySelectorAll('.pz-start')].find((i) => !i.value);
+        if (bad) { bad.classList.add('bad'); bad.focus(); return; }
+        done(out);
+      }
+    });
+    document.body.append(wrap);
+  });
+}
+
 /** Vandaag: het laatste blok loopt nog (geen rit erna, en de gsm zag je recent nog daar) */
 export function markRunning(segs, now) {
   const s = [...segs].sort((a, b) => a.start - b.start);
@@ -738,6 +784,29 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     for (const x of work) x.kind = k;
   }
 
+  /** Pauzes van de dag vervangen door die uit de pop-up (bij bevestigen) */
+  function applyPauses(list) {
+    const old = segs.filter((x) => x.kind === 'pauze');
+    segs = segs.filter((x) => x.kind !== 'pauze').sort((a, b) => a.start - b.start);
+    // stukken die door een pauze geknipt waren weer aan elkaar
+    for (let k = 0; k + 1 < segs.length;) {
+      const a = segs[k]; const b = segs[k + 1];
+      if (a.kind === b.kind && a.projectId === b.projectId && !TRAVEL.has(a.kind) && old.some((p) => p.start >= a.end && p.end <= b.start)) {
+        a.end = b.end; segs.splice(k + 1, 1);
+      } else k++;
+    }
+    for (const p of list) {
+      const start = localToTs(date, p.start);
+      const host = segs.find((x) => x.start <= start && x.end > start);
+      // pauze buiten de werkuren (bv. om 17:00 terwijl je om 16:30 stopte): niet meetellen
+      if (!host) continue;
+      segs.push({ start, end: start + p.min * MIN, kind: 'pauze', projectId: null, candidates: [], siteId: null, ...(host?.row != null ? { row: host.row } : {}) });
+    }
+    fitPauses(segs);
+    if (!editingConfirmed) saveDay(ctx, username, date, { pauseSet: true });
+  }
+  let pausesOk = false;
+
   function setRowPause(mem, minutes) {
     const list = mem.map((k) => segs[k]).sort((a, b) => a.start - b.start);
     const rowStart = list[0].start; const rowEnd = list.at(-1).end;
@@ -1293,6 +1362,22 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
           }
           el.querySelector('[data-act=confirm]')?.click();
         })();
+        return;
+      }
+      // werknemer: eerst de pauze(s) bevestigen in een pop-up (standaard 12:00); Annuleren = niet bevestigd
+      if (!asAdmin && !pausesOk) {
+        const cur = segs.filter((x) => x.kind === 'pauze').sort((a, b) => a.start - b.start)
+          .map((p) => ({ start: localTime(p.start), min: Math.max(5, Math.round((p.end - p.start) / MIN)) }));
+        const work = segs.filter((x) => x.kind !== 'pauze' && !TRAVEL.has(x.kind));
+        const noon = localToTs(date, '12:00');
+        // geen pauze in het voorstel: om 12:00 als je voor en na de middag werkte
+        const def = cur.length ? cur : pauseMin > 0 && work.some((x) => x.start < noon) && work.some((x) => x.end > noon + pauseMin * MIN) ? [{ start: '12:00', min: pauseMin }] : [];
+        pauseDialog({ pauses: def }).then((list) => {
+          if (!list) { toast('Nog niet bevestigd.'); return; }
+          applyPauses(list);
+          pausesOk = true;
+          el.querySelector('[data-act=confirm]')?.click();
+        });
         return;
       }
       // bij bevestigen altijd per kwartier afronden (ook manueel aangepaste tijden)

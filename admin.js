@@ -1299,6 +1299,8 @@ export class Admin {
       if (!d.length) return toast('Tik eerst de dagen aan in de kalender.', 'err');
       if (!who.length) return toast('Kies minstens één werknemer.', 'err');
       let n = 0;
+      const already = [];
+      const others = []; // stond die dag al op een ander project (mag, maar melden)
       const lines = readNeed(view.querySelector('#plNeed'));
       save((pl) => {
         for (const date of d) {
@@ -1306,9 +1308,11 @@ export class Admin {
           for (const username of who) {
             const same = pl.items.find((x) => !x.deleted && x.date === date && x.username === username && x.projectId === f.projectId.value);
             if (same) {
+              already.push({ date, username });
               if (f.note.value.trim() || f.time.value) Object.assign(same, { ...(f.note.value.trim() ? { note: f.note.value.trim() } : {}), ...(f.time.value ? { time: f.time.value } : {}), updated: Date.now() });
               continue;
             }
+            for (const o of pl.items) if (!o.deleted && o.date === date && o.username === username && o.projectId !== f.projectId.value) others.push({ date, username, projectId: o.projectId });
             pl.items.push({ id: uid(), date, username, projectId: f.projectId.value, note: f.note.value.trim(), ...(f.time.value ? { time: f.time.value } : {}), updated: Date.now() });
             n++;
           }
@@ -1317,7 +1321,16 @@ export class Admin {
       sel.clear();
       view.querySelector('#plNeed').innerHTML = '';
       drawCal();
-      toast(`${n} keer ingepland${lines.length ? ', met materiaal' : ''} (${who.length} werknemer${who.length === 1 ? '' : 's'} × ${d.length} dag${d.length === 1 ? '' : 'en'})`, 'ok');
+      // stond al ingepland: dat zeggen in plaats van '0 keer ingepland'
+      const nm = (u) => emps.find((e) => e.username === u)?.name ?? u;
+      const al = already.length ? `${[...new Set(already.map((a) => nm(a.username)))].join(', ')} stond${new Set(already.map((a) => a.username)).size > 1 ? 'en' : ''} al ingepland op ${projSel.options[projSel.selectedIndex]?.text ?? 'dit project'} (${[...new Set(already.map((a) => fmtDate(a.date, { weekday: 'short', day: 'numeric', month: 'short' })))].join(', ')})` : '';
+      // ook op een ander project die dag: gewoon ingepland, maar wel melden
+      const pname = (pid) => (pid === LEAVE ? 'verlof' : projectLabel(m.projects.find((p) => p.id === pid), m) || 'een ander project');
+      const day = (x) => fmtDate(x, { weekday: 'short', day: 'numeric', month: 'short' });
+      const ot = others.length ? `Let op: ${others.map((o) => `${nm(o.username)} stond ${day(o.date)} al op ${pname(o.projectId)}`).filter((v, i, a) => a.indexOf(v) === i).join('; ')}` : '';
+      const msg = n ? `${n} keer ingepland${lines.length ? ', met materiaal' : ''}${al ? `. ${al}` : ''}${ot ? `. ${ot}` : ''}` : al || 'Niets ingepland.';
+      if (ot) toast(msg, '', { label: 'OK', fn: () => {} });
+      else toast(msg, n ? 'ok' : 'err');
     };
   }
   // ---------- Export naar facturatie ----------
