@@ -5,7 +5,8 @@ import { PATHS, EMPTY_MASTER } from './store.js';
 import { esc, uid, alive, projectLabel, toast, initials, fold, wireSwipe } from './ui.js';
 import { fmtDate, localDate, today } from './time.js';
 import { shiftMonth } from './periods.js';
-import { newProjectDialog } from './projects.js';
+import { newProjectDialog, needsConfirm, editProjectDialog } from './projects.js';
+import { confirmDialog } from './update.js';
 import { todoItems, change as changeTodos, titleOf, detailsOf, notesOrder, openDetail, uploadPhotos, loadPhotos, showPhoto, summarize, STOCK, OFFER } from './todo.js';
 import { projectNeedLines, setProjectNeed, addProjectNeed, needLine, needKey } from './calendar.js';
 import { parseNeedLine } from './needs.js';
@@ -45,17 +46,20 @@ export function todoSectionHtml(ctx, pid, { key = pid, open = true } = {}) {
 export function usedSectionHtml(ctx, pid, { key = pid } = {}) {
   const body = `<div class="pp-used-body" data-pid="${esc(pid)}"><p class="muted small">Laden…</p></div>
     <form class="need-add pp-used-add" data-pid="${esc(pid)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Gebruikt materiaal toevoegen (vandaag)" aria-label="Gebruikt materiaal toevoegen, bv. 10 m kabel" autocomplete="off" enterkeyhint="done"></label>
-      <label class="pp-cam" title="Foto erbij"><input type="file" accept="image/*" multiple hidden>📷</label></form>`;
+      </form>`;
   return fold(`pp-used-${key}`, '📦 Materiaal gebruikt', body, { open: false, cls: 'pp-sec pp-used' });
 }
 
 /** 🧰 Materiaal nodig (projectpagina): lijst met foto's, opzij vegen = weg */
 function needSectionHtml(ctx, pid, { key = pid, open = true } = {}) {
   const lines = projectNeedLines(ctx.planning(), pid, { from: today() });
-  const body = `${lines.map((l) => `<div class="mat-swipe can-swipe pp-need-row" data-key="${esc(needKey(l.description))}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
-      <div class="mat pp-need-line"><span class="pp-need-text">${esc(needLine(l))}</span>
-        ${(l.photos ?? []).map((p) => `<button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('')}
-        <label class="pp-cam" title="Foto erbij"><input type="file" accept="image/*" multiple hidden data-pp="need-photo">📷</label></div></div>`).join('')}
+  // open regels bovenaan, afgevinkte eronder (zoals een lijst in Notities)
+  const sorted = [...lines].sort((a, b) => Number(!!a.done) - Number(!!b.done));
+  const body = `${sorted.map((l) => `<div class="mat-swipe can-swipe pp-need-row ${l.done ? 'done' : ''}" data-key="${esc(needKey(l.description))}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
+      <div class="mat pp-need-line"><input type="checkbox" class="round-check" data-pp="need-done" ${l.done ? 'checked' : ''} aria-label="Afvinken">
+        <span class="pp-need-text">${esc(l.description)}</span>
+        <input class="pp-need-qty" type="number" inputmode="decimal" step="any" min="0" value="${l.qty ?? ''}" placeholder="1" data-pp="need-qty" aria-label="Aantal">
+        <span class="pp-need-unit muted">${esc(l.unit ?? '')}</span></div></div>`).join('')}
     <form class="need-add pp-need-add" data-pid="${esc(pid)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Toevoegen, bv. 2 st kabelgoot" aria-label="Materiaal nodig toevoegen" autocomplete="off" enterkeyhint="next"></label></form>`;
   return fold(`pp-need-${key}`, '🧰 Materiaal nodig', body, { open, extra: lines.length ? String(lines.length) : '', cls: 'pp-sec' });
 }
@@ -73,12 +77,14 @@ function photosSectionHtml(ctx, pid) {
 function panelHtml(ctx, pid) {
   const p = ctx.master().projects.find((x) => x.id === pid);
   if (pid === OFFER) return todoSectionHtml(ctx, pid, { key: `p-${pid}` });
-  return `${isOffer(p) ? '' : `<p class="pp-billing muted small">${p?.billing === 'offerte' ? '📄 Op offerte' : '🕒 In regie'}</p>`}
+  return `<div class="pp-top">${isOffer(p) ? '<span></span>' : `<p class="pp-billing muted small">${p?.billing === 'offerte' ? '📄 Op offerte' : '🕒 In regie'}</p>`}
+      <button type="button" class="link small" data-pp="proj-edit">✎ Aanpassen</button></div>
     ${needSectionHtml(ctx, pid, { key: `p-${pid}` })}
     ${todoSectionHtml(ctx, pid, { key: `p-${pid}` })}
     ${isOffer(p) ? '' : usedSectionHtml(ctx, pid, { key: `p-${pid}` })}
     ${photosSectionHtml(ctx, pid)}
-    ${isOffer(p) ? '<button type="button" class="primary pp-accept" data-pp="offer-accept">✓ Offerte aanvaard → naar Actueel</button>' : ''}`;
+    ${!isOffer(p) ? '' : needsConfirm(ctx) ? '<p class="muted small pp-accept-note">Een beheerder keurt de offerte goed als project.</p>'
+      : '<button type="button" class="primary pp-accept" data-pp="offer-accept">✓ Offerte aanvaard → naar Actueel</button>'}`;
 }
 
 // ---------- Materiaal gebruikt laden ----------
@@ -185,12 +191,23 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       return openDetail(ctx, id, { me, name: (u) => nameOf(m(), u), label: (pid) => labelOf(m(), pid), asAdmin: false, onSaved: redraw, projectOptions: null });
     }
     if (a === 'offer-accept') {
+      // enkel een beheerder met "Nieuwe projecten zonder bevestiging" keurt een offerte goed
+      if (needsConfirm(ctx)) return toast('Enkel een beheerder kan een offerte goedkeuren.', 'err');
       const pid = e.target.closest('[data-project]')?.dataset.project;
-      if (!pid || !confirm('Offerte aanvaard? Ze komt bij Actueel als project op offerte, met alle puntjes, materiaal en foto\'s.')) return;
-      ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { const p = mm.projects.find((x) => x.id === pid); if (p) { delete p.stage; Object.assign(p, { billing: 'offerte', updated: Date.now() }); } });
-      tab = 'actueel'; openPid = pid;
-      toast('Offerte aanvaard: nu bij Actueel', 'ok');
-      return redraw();
+      if (!pid) return;
+      confirmDialog({ title: 'Offerte aanvaard?', text: 'Ze komt bij Actueel als project op offerte, met alle puntjes, materiaal en foto\'s.', ok: 'Aanvaarden', cancel: 'Annuleren' }).then((ok) => {
+        if (!ok) return;
+        ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { const p = mm.projects.find((x) => x.id === pid); if (p) { delete p.stage; Object.assign(p, { billing: 'offerte', updated: Date.now() }); } });
+        tab = 'actueel'; openPid = pid;
+        toast('Offerte aanvaard: nu bij Actueel', 'ok');
+        redraw();
+      });
+      return;
+    }
+    if (a === 'proj-edit') {
+      const pid = e.target.closest('[data-project]')?.dataset.project;
+      editProjectDialog(ctx, pid).then((ok) => { if (ok) { toast('Project aangepast', 'ok'); redraw(); } });
+      return;
     }
     if (a === 'stock-back') {
       const id = e.target.closest('[data-todo]').dataset.todo;
@@ -222,6 +239,20 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       });
       toast(a === 'stock-ordered' ? (on ? 'Besteld: staat morgen bij "Besteld"' : 'Terug te bestellen') : (on ? 'Binnen: verdwijnt morgen uit de lijst' : 'Nog niet binnen'), 'ok');
       return redraw();
+    }
+    if (a === 'need-done' || a === 'need-qty') {
+      const pid = t.closest('[data-project], [data-need-pid]')?.dataset.project ?? t.closest('[data-need-pid]')?.dataset.needPid;
+      const k = t.closest('[data-key]').dataset.key;
+      ctx.store.change(PATHS.planning, { items: [] }, (pl) => {
+        const lines = projectNeedLines(pl, pid, { from: today() }).map((l) => {
+          if (needKey(l.description) !== k) return l;
+          if (a === 'need-done') return t.checked ? { ...l, done: true, done_by: me, done_at: Date.now() } : { ...l, done: false, done_by: null, done_at: null };
+          return { ...l, qty: t.value === '' ? null : Number(t.value) };
+        });
+        setProjectNeed(pl, pid, lines);
+      });
+      if (a === 'need-done') setTimeout(redraw, 300);
+      return;
     }
     if (t.type !== 'file' || !t.files?.length) return;
     const files = [...t.files];

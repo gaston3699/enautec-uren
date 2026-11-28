@@ -99,7 +99,7 @@ body.update-ready .brand small { color: #7a2020; }
 /* In het beheer: duidelijk zichtbaar dat je niet in je eigen uren zit */
 body.admin-mode .topbar { border-bottom-color: var(--ink); }
 body.admin-mode .mode-switch { background: var(--red); border-color: var(--red); color: #fff; }
-body.admin-mode { padding-bottom: 24px; }
+/* beheer heeft nu ook de balk onderaan: geen kleinere marge meer */
 
 main { max-width: 880px; margin: 0 auto; padding: 16px; }
 .page-title { margin: 6px 2px 14px; }
@@ -602,7 +602,10 @@ main:has(.plan-admin) { max-width: 1400px; }
 .pp-sec .cal-need > b { display: none; }
 .card .pp-sec .todo-item, .card.pp-stock .todo-item { grid-template-columns: 26px 1fr auto; gap: 0 12px; padding: 7px 0; }
 .pp-sec .todo-title, .pp-stock .todo-title { text-align: left; justify-self: stretch; }
-.pp-need-line { grid-template-columns: 1fr auto auto; gap: 6px; padding: 8px 0; }
+.pp-need-line { grid-template-columns: 26px 1fr 3.4em 2.4em; gap: 8px; padding: 6px 0; }
+.pp-need-qty { text-align: right; min-height: 34px !important; padding: 4px !important; border: 0 !important; background: transparent !important; }
+.pp-need-row.done .pp-need-text { color: var(--muted); text-decoration: line-through; }
+.pp-top { display: flex; justify-content: space-between; align-items: center; }
 .pp-need-text { font-size: 15px; }
 .photo.mini { width: 30px; height: 30px; border-radius: 6px; display: inline-block; vertical-align: middle; }
 .pp-cam { cursor: pointer; font-size: 18px; opacity: .7; padding: 0 4px; margin: 0; }
@@ -618,6 +621,18 @@ main:has(.plan-admin) { max-width: 1400px; }
 .pp-accept { width: 100%; margin-top: 10px; }
 .pp-stock .pp-h { margin-bottom: 4px; }
 .pp-stock .todo-item { grid-template-columns: 26px 1fr auto; }
+/* Beheer: rode bolletjes in de balk onderaan */
+#nav a { position: relative; }
+.nav-badge { position: absolute; top: 2px; left: calc(50% + 6px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #ff3b30; color: #fff; font: 700 11px/18px var(--font-body, system-ui); font-style: normal; text-align: center; }
+.nav-badge.inline { position: static; display: inline-block; }
+body.admin-mode #nav a { font-size: 10px; min-width: 0; white-space: nowrap; }
+/* Beheer, agenda: voorbije dagen per werknemer */
+.ag-adm { display: block; margin-bottom: 6px; }
+.ag-adm .track { height: 16px; margin-top: 2px; }
+.ag-adm em { font-style: normal; font-size: 11px; margin-left: 4px; }
+.ag-ok { color: var(--ok); } .ag-prop { color: var(--warn); }
+.cal-chip.missed { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; text-decoration: line-through; background: color-mix(in srgb, var(--red) 14%, transparent) !important; color: var(--red) !important; border-left-color: var(--red) !important; margin-top: 3px; }
+.ag-missed { display: block; font-size: 10px; font-weight: 700; color: var(--red); text-align: center; }
 /* Agenda: naam bij de uren van collega's */
 .ag-who { display: block; font-size: 11px; font-weight: 700; color: var(--muted); margin-top: 4px; }
 /* urenregel opzij vegen */

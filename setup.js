@@ -286,7 +286,7 @@ export function renderSetup(el, deps) {
     const left = st().only ? 1 : STEPS.length - cur;
     // geopend vanuit Meer: terugknop linksboven en enkel deze ene stap (geen stappenbalk)
     const fromMeer = !!deps.back;
-    el.innerHTML = `${fromMeer ? `<a class="ios-back" href="${esc(deps.back)}" data-act="later"><span aria-hidden="true">‹</span> Meer</a>` : ''}
+    el.innerHTML = `${fromMeer ? `<a class="ios-back" href="${esc(deps.back)}" data-act="later"><span aria-hidden="true">‹</span> Instellingen</a>` : ''}
       <section class="card setup">
       ${fromMeer && st().only ? '' : `<h1>Je gsm instellen</h1>
       <p class="muted">Nog ${left} stap${left > 1 ? 'pen' : ''}. Daarna kan je de app gebruiken.</p>

@@ -112,7 +112,7 @@ export function newProjectDialog(ctx, { customerId = null, siteId = null, workTy
     const wrap = document.createElement('div');
     wrap.className = 'modal-backdrop';
     wrap.innerHTML = `<form class="modal" role="dialog" aria-modal="true" aria-labelledby="npTitle">
-      <h2 id="npTitle">${offer ? 'Nieuwe offerte' : 'Nieuw project'}${offer ? '' : info('Bestaat het project al? Kies het dan liever uit de lijst.')}</h2>
+      <h2 id="npTitle">${offer ? 'Nieuwe offerte aanvraag' : 'Nieuw project'}${offer ? '' : info('Bestaat het project al? Kies het dan liever uit de lijst.')}</h2>
       <div class="form-grid">
         <label><span>${offer ? 'Titel' : 'Naam van het project'}</span><input name="name" required placeholder="bv. Renovatie keuken" autocomplete="off"></label>
         <label><span>Klant</span><select name="customer"><option value="">— geen klant (bv. intern) —</option>
@@ -123,7 +123,7 @@ export function newProjectDialog(ctx, { customerId = null, siteId = null, workTy
         <label><span>Type werk</span><select name="workType">${workTypeOptions(m, workType)}</select></label>
         <label><span>Projectcode (mag leeg)</span><input name="code" autocomplete="off"></label>`}
       </div>
-      <div class="row modal-actions"><button type="button" class="secondary" data-a="cancel">Annuleren</button><button class="primary">${offer ? 'Offerte aanmaken' : 'Project aanmaken'}</button></div>
+      <div class="row modal-actions"><button type="button" class="secondary" data-a="cancel">Annuleren</button><button class="primary">${offer ? 'Aanmaken' : 'Project aanmaken'}</button></div>
     </form>`;
     const form = wrap.querySelector('form');
     const done = (v) => { wrap.remove(); resolve(v); };
@@ -155,6 +155,68 @@ export function newProjectDialog(ctx, { customerId = null, siteId = null, workTy
         code: form.elements.code?.value ?? '', workType: form.elements.workType?.value || null,
         ...(offer ? { stage: 'offerte' } : { billing }),
       }));
+    };
+    document.body.append(wrap);
+    form.elements.name.focus();
+  });
+}
+
+/**
+ * Project aanpassen: naam, klant (of een nieuwe klant) en regie / op offerte.
+ * Geeft true terug als er bewaard werd.
+ */
+export function editProjectDialog(ctx, projectId) {
+  const m = ctx.master();
+  const p = m.projects.find((x) => x.id === projectId);
+  if (!p) return Promise.resolve(false);
+  const customers = alive(m.customers).sort(byName);
+  const offer = p.stage === 'offerte';
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-backdrop';
+    wrap.innerHTML = `<form class="modal" role="dialog" aria-modal="true" aria-labelledby="epTitle">
+      <h2 id="epTitle">✎ ${offer ? 'Offerte' : 'Project'} aanpassen</h2>
+      <div class="form-grid">
+        <label><span>${offer ? 'Titel' : 'Naam van het project'}</span><input name="name" required value="${esc(p.name ?? '')}" autocomplete="off"></label>
+        <label><span>Klant</span><select name="customer"><option value="">— geen klant (bv. intern) —</option>
+          ${customers.map((c) => `<option value="${esc(c.id)}" ${c.id === p.customer_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+          <option value="__newcust">+ Nieuwe klant…</option></select></label>
+        <label class="np-newcust" hidden><span>Naam van de nieuwe klant</span><input name="newCustomer" autocomplete="off" placeholder="bv. Janssens Peter"></label>
+        ${offer ? '' : `<div class="seg-ctl np-billing" role="group" aria-label="Regie of op offerte"><button type="button" class="${p.billing !== 'offerte' ? 'on' : ''}" data-billing="regie">In regie</button><button type="button" class="${p.billing === 'offerte' ? 'on' : ''}" data-billing="offerte">Op offerte</button></div>
+        <label><span>Projectcode (mag leeg)</span><input name="code" value="${esc(p.code ?? '')}" autocomplete="off"></label>`}
+      </div>
+      <div class="row modal-actions"><button type="button" class="secondary" data-a="cancel">Annuleren</button><button class="primary">Bewaren</button></div>
+    </form>`;
+    const form = wrap.querySelector('form');
+    const done = (v) => { wrap.remove(); resolve(v); };
+    let billing = p.billing === 'offerte' ? 'offerte' : 'regie';
+    wrap.addEventListener('click', (e) => {
+      if (e.target === wrap || e.target.closest('[data-a=cancel]')) return done(false);
+      const b = e.target.closest('[data-billing]');
+      if (b) { billing = b.dataset.billing; form.querySelectorAll('[data-billing]').forEach((x) => x.classList.toggle('on', x === b)); }
+    });
+    form.elements.customer.addEventListener('change', () => {
+      const nw = form.elements.customer.value === '__newcust';
+      form.querySelector('.np-newcust').hidden = !nw;
+      form.elements.newCustomer.required = nw;
+      if (nw) form.elements.newCustomer.focus();
+    });
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const name = form.elements.name.value.trim();
+      if (!name) return;
+      let cid = form.elements.customer.value || null;
+      if (cid === '__newcust') {
+        const cn = form.elements.newCustomer.value.trim();
+        if (!cn) return;
+        cid = createCustomer(ctx, cn).id;
+      }
+      ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => {
+        const x = mm.projects.find((q) => q.id === projectId);
+        if (!x) return;
+        Object.assign(x, { name, customer_id: cid, updated: Date.now(), ...(offer ? {} : { billing, code: form.elements.code.value.trim() }) });
+      });
+      done(true);
     };
     document.body.append(wrap);
     form.elements.name.focus();

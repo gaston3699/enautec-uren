@@ -7,9 +7,13 @@ import { parseLatLon, distance } from './geo.js';
 import { geocode, addressLine, splitAddress } from './geocode.js';
 import { readTable } from './xlsx.js';
 import { workTypesOf, DEFAULT_WORK_TYPES, LOAD_WORK_TYPE, similarTo, workTypeOptions, newProjectDialog } from './projects.js';
-import { renderTodo, todoToConfirm } from './todo.js';
+import { todoToConfirm, todoItems } from './todo.js';
 import { weekStart, weekNumber, monthDays, shiftMonth, isoDay, holidayName } from './periods.js';
 import { planningHtml, visibleDays, needOf, LEAVE, enableChipDrag, projectNeedLines, setProjectNeed, addProjectNeed } from './calendar.js';
+import { renderProjects } from './projecten.js';
+import { confirmDialog } from './update.js';
+import { trackHtml, dayTotals } from './report.js';
+import { hue } from './calendar.js';
 import { esc, uid, alive, byName, projectLabel, toast, copyText, sha256, personPickHtml, info, fold, iosGroup, iosRow, matRowHtml, matAddHtml, wireSwipe } from './ui.js';
 
 /**
@@ -152,38 +156,68 @@ export class Admin {
     return !!(this.ctx.serverUrl() && this.ctx.adminHeaders());
   }
 
-  render(el, tab = 'overzicht') {
+  /** Groep (balk onderaan) van een tabblad: agenda, projecten, facturatie of instellingen */
+  groupOf(tab) {
+    if (['overzicht', 'planning'].includes(tab)) return 'agenda';
+    if (tab === 'todo') return 'projecten';
+    if (tab === 'export') return 'facturatie';
+    return 'instellingen';
+  }
+
+  /** Rode bolletjes: wat nog bevestigd moet worden per groep */
+  counts() {
+    return { projecten: todoToConfirm(this.ctx), instellingen: this.pendingCount() };
+  }
+
+  render(el, tab = 'planning') {
     this.el = el;
     this.tab = tab;
     if (tab !== 'overzicht') clearInterval(this.ovTimer);
     if (tab !== 'instellingen') this.setPage = '';
-    const n = this.pendingCount();
-    const nt = todoToConfirm(this.ctx);
-    const badge = (x) => (x ? ` <span class="tab-badge">${x}</span>` : '');
-    // Hoofdtabbladen met subtabbladen (de adressen #beheer/<sub> blijven dezelfde)
-    const groups = [
-      { key: 'opvolging', label: 'Opvolging', icon: '📋', count: n + nt, subs: [['overzicht', 'Dagoverzicht'], ['nieuw', `Te bevestigen${badge(n)}`], ['todo', `ToDo${badge(nt)}`]] },
-      { key: 'planning', label: 'Planning', icon: '📅', subs: [['planning', 'Planning']] },
-      { key: 'stam', label: 'Klanten & projecten', icon: '🏗️', subs: [['customers', 'Klanten'], ['projects', 'Projecten'], ['sites', 'Locaties'], ['workTypes', 'Soorten werk'], ['articles', 'Artikels']] },
-      { key: 'personeel', label: 'Personeel', icon: '👷', subs: [['employees', 'Werknemers'], ['leveranciers', 'Leveranciers'], ['andere', 'Andere'], ['badges', 'Badges'], ['toestellen', 'Toestellen']] },
-      { key: 'instellingen', label: 'Export & instellingen', icon: '⚙️', subs: [['export', 'Export'], ['instellingen', 'Instellingen']] },
-    ];
-    const group = groups.find((g) => g.subs.some(([k]) => k === tab)) ?? groups[0];
-    this.lastSub ??= {};
-    this.lastSub[group.key] = tab;
-    el.innerHTML = `<nav class="tabs main-tabs" aria-label="Beheer">${groups.map((g) => `<a href="#beheer/${this.lastSub[g.key] ?? g.subs[0][0]}" class="${g === group ? 'active' : ''}">
-        <span aria-hidden="true">${g.icon}</span> ${g.label}${badge(g.count)}</a>`).join('')}</nav>
-      ${group.subs.length > 1 ? `<nav class="subtabs-admin" aria-label="${esc(group.label)}">${group.subs.map(([k, v]) => `<a href="#beheer/${k}" class="${k === tab ? 'active' : ''}">${v}</a>`).join('')}</nav>` : ''}
-      <div id="adminView"></div>`;
-    // gsm: het actieve (sub)tabblad in beeld schuiven (de rij schuift horizontaal)
-    for (const a of el.querySelectorAll('.main-tabs a.active, .subtabs-admin a.active')) {
-      const nav = a.parentElement;
-      if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft = a.offsetLeft - (nav.clientWidth - a.offsetWidth) / 2;
-    }
+    const titles = { nieuw: 'Te bevestigen', customers: 'Klanten', projects: 'Projecten', sites: 'Locaties', workTypes: 'Soorten werk', articles: 'Artikels',
+      employees: 'Werknemers', leveranciers: 'Leveranciers', andere: 'Andere', badges: 'Badges', toestellen: 'Toestellen', export: 'Facturatie' };
+    // een lijst uit Instellingen: terugknop linksboven
+    const sub = this.groupOf(tab) === 'instellingen' && tab !== 'instellingen';
+    el.innerHTML = `${sub ? `<a class="ios-back" href="#beheer/instellingen"><span aria-hidden="true">‹</span> Instellingen</a><h1 class="page-title">${esc(titles[tab] ?? '')}</h1>`
+      : titles[tab] && tab === 'export' ? `<h1 class="page-title">${titles[tab]}</h1>` : ''}<div id="adminView"></div>`;
     const view = el.querySelector('#adminView');
-    const fn = { overzicht: this.overview, nieuw: this.review, badges: this.badgesView, todo: (v) => { this.ctx.store.sync([PATHS.todos]).catch(() => {}).then(() => renderTodo(v, { ctx: this.ctx, asAdmin: true, onChange: () => this.render(this.el, 'todo') })); }, planning: this.planning, toestellen: this.devices, leveranciers: (v) => this.badgeGroupView(v, 'leverancier'), andere: (v) => this.badgeGroupView(v, 'andere'), export: this.exportView, instellingen: this.settings }[tab];
+    const fn = {
+      overzicht: this.overview, nieuw: this.review, badges: this.badgesView, planning: this.planning, toestellen: this.devices,
+      leveranciers: (v) => this.badgeGroupView(v, 'leverancier'), andere: (v) => this.badgeGroupView(v, 'andere'), export: this.exportView, instellingen: this.settings,
+      // Projecten: zelfde scherm als de werknemer, met bovenaan de afgevinkte puntjes om te bevestigen
+      todo: (v) => { this.ctx.store.sync([PATHS.todos]).catch(() => {}).then(() => this.projectsView(v)); },
+    }[tab];
     Promise.resolve().then(() => (fn ? fn.call(this, view) : this.entity(view, tab)))
       .catch((e) => { view.innerHTML = `<div class="card error">${esc(e.message)}</div>`; });
+  }
+
+  /** Projecten (beheer): de afgevinkte ToDo's bevestigen of terug open zetten, daaronder het gewone scherm */
+  projectsView(view) {
+    const m = this.ctx.master();
+    const waiting = todoItems(this.ctx).filter((t) => t.done && !t.confirmed).sort((a, b) => (b.done_at ?? 0) - (a.done_at ?? 0));
+    const name = (u) => alive(m.employees).find((e) => e.username === u)?.name ?? u ?? '';
+    const label = (id) => projectLabel(m.projects.find((p) => p.id === id), m) || (id === '__stock' ? 'Stock' : 'Offertes');
+    view.innerHTML = `${waiting.length ? `<section class="card"><h2>Afgevinkt, te bevestigen <span class="tab-badge">${waiting.length}</span></h2>
+      <ul class="todo-list">${waiting.map((t) => `<li class="todo-item done adm-confirm" data-id="${esc(t.id)}">
+        <span><b>${esc(label(t.projectId))}</b><br>${esc(t.title || t.text || '')}</span>
+        <small class="muted">afgevinkt door ${esc(name(t.done_by))}</small>
+        <span class="row"><button class="primary small" data-ok="confirm">✔ Bevestigen</button><button class="secondary small" data-ok="reopen">Terug open</button></span></li>`).join('')}</ul></section>` : ''}
+      <div class="pp-root"></div>`;
+    view.querySelectorAll('[data-ok]').forEach((b) => b.onclick = () => {
+      const id = b.closest('[data-id]').dataset.id;
+      const act = b.dataset.ok;
+      this.ctx.store.change(PATHS.todos, { items: [] }, (doc) => {
+        const t = (doc.items ?? []).find((x) => x.id === id);
+        if (!t) return;
+        if (act === 'confirm') Object.assign(t, { confirmed: true, confirmed_by: this.ctx.me?.()?.username ?? 'beheerder', confirmed_at: Date.now() });
+        else Object.assign(t, { done: false, done_by: null, done_at: null });
+        t.updated = Date.now();
+      });
+      toast(act === 'confirm' ? 'Bevestigd' : 'Terug open gezet', 'ok');
+      this.ctx.refreshNav?.();
+      this.projectsView(view);
+    });
+    renderProjects(view.querySelector('.pp-root'), { ctx: this.ctx });
   }
 
   // ---------- Stamgegevens ----------
@@ -855,12 +889,16 @@ export class Admin {
     const date = this.date;
     const m = this.ctx.master();
     const emps = alive(m.employees).filter((e) => e.active !== false).sort(byName);
-    view.innerHTML = `<section class="card"><div class="datebar">
+    view.innerHTML = `<h1 class="page-title">Agenda</h1>
+      <nav class="subtabs" aria-label="Weergave"><a href="#beheer/overzicht" class="active">Dag</a><a href="#beheer/planning" data-pv="week">Week</a><a href="#beheer/planning" data-pv="maand">Maand</a></nav>
+      <section class="card"><div class="datebar">
         <button class="icon" data-act="prev" aria-label="Vorige dag">‹</button>
         <div><b>${esc(fmtDate(date))}</b><input type="date" id="ovDate" value="${date}"></div>
         <button class="icon" data-act="next" aria-label="Volgende dag">›</button></div></section>
       <section class="card fold-card" id="ovTable"><p class="muted">Laden…</p></section>
       <div id="ovDay"></div><div id="ovBadges"></div>`;
+    // naar week of maand van deze dag
+    view.querySelectorAll('[data-pv]').forEach((a) => a.onclick = () => { this.planView = a.dataset.pv; this.planDate = this.date; });
     view.querySelector('[data-act=prev]').onclick = () => { this.date = shiftDate(date, -1); this.openEmp = null; this.overview(view); };
     view.querySelector('[data-act=next]').onclick = () => { this.date = shiftDate(date, 1); this.openEmp = null; this.overview(view); };
     view.querySelector('#ovDate').onchange = (e) => { if (isDate(e.target.value)) { this.date = e.target.value; this.openEmp = null; this.overview(view); } };
@@ -901,9 +939,12 @@ export class Admin {
     const emps = alive(m.employees).filter((e) => e.active !== false).sort(byName);
     const month = date.slice(0, 7);
     if (pull) await this.ctx.store.sync([PATHS.master, PATHS.planning, ...emps.map((e) => PATHS.reg(month, e.username))]);
-    // De beheerder ziet enkel bevestigde uren: geen ruwe gegevens en geen voorstellen ophalen
-    const raws = {};
-    const rawErr = '';
+    // ook nog niet bevestigde dagen tonen: het voorstel van gsm en badges (van de server)
+    let raws = {};
+    let rawErr = '';
+    if (this.hasServer() && date <= today()) {
+      try { raws = (await this.server(`/api/admin/raw?date=${date}`)) ?? {}; } catch (e) { rawErr = `Voorstel niet opgehaald: ${e.message}`; }
+    }
     if (!view.isConnected || date !== this.date) return;
     const typing = () => { const a = document.activeElement; return a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName) && view.contains(a); };
     if (typing()) return; // niet storen tijdens het typen; volgende ronde opnieuw
@@ -919,9 +960,9 @@ export class Admin {
         return `<tr class="click" data-emp="${esc(e.username)}">
         <td>${esc(e.name)}</td>
         <td>${ok ? '<span class="pill ok">Bevestigd</span>' : st.status === 'nietgewerkt' ? '<span class="pill">Niet gewerkt</span>' : '<span class="pill warn">Nog niet bevestigd</span>'}</td>
-        <td>${ok && st.summary.start ? `${localTime(st.summary.start)} – ${localTime(st.summary.end)}` : ''}</td>
-        <td>${ok ? fmtHours(st.summary.workMinutes) : ''}</td>
-        <td>${ok ? st.summary.km : ''}</td>
+        <td>${st.summary.start ? `${localTime(st.summary.start)} – ${localTime(st.summary.end)}` : ''}</td>
+        <td>${st.summary.workMinutes ? `${fmtHours(st.summary.workMinutes)}${ok ? '' : ' <small class="muted">voorstel</small>'}` : ''}</td>
+        <td>${st.summary.km || ''}</td>
         <td>${ok ? st.material.length || '' : ''}</td>
         <td>${(() => { const ch = ok ? manualChanges(st, rulesFrom(st.master)) : null; return ch == null ? '' : ch.length ? `<span class="pill warn">${ch.length}</span>` : '<span class="muted">nee</span>'; })()}</td></tr>`;
       }).join('')}
@@ -961,7 +1002,7 @@ export class Admin {
     this.planSel ??= new Set();
     const sel = this.planSel;
     this.planOnly ??= null; // null = iedereen
-    view.innerHTML = `<div class="plan-admin">
+    view.innerHTML = `<h1 class="page-title">Agenda</h1><div class="plan-admin">
       <div>${personPickHtml({ id: 'plWho', label: "Agenda's", empty: 'Niemand',
         people: emps.map((e) => ({ value: e.username, label: e.name })),
         selected: emps.filter((e) => !this.planOnly || this.planOnly.has(e.username)).map((e) => e.username) })}
@@ -1103,12 +1144,15 @@ export class Admin {
         if (a === 'pe-new') { e.preventDefault(); mkNew(); }
         if (a === 'cancel') close();
         if (a === 'pe-unplan') {
-          if (!confirm(`${label(projectId)} op ${fmtDate(date, { weekday: 'long', day: 'numeric', month: 'short' })} uitplannen voor iedereen (${items.length})?`)) return;
-          save((pl) => {
-            for (const it of pl.items) if (!it.deleted && it.date === date && it.projectId === projectId) Object.assign(it, { deleted: true, updated: Date.now() });
+          // venster in de stijl van de app (niet het grijze venster van de browser)
+          confirmDialog({ title: 'Uitplannen?', text: `${label(projectId)} op ${fmtDate(date, { weekday: 'long', day: 'numeric', month: 'short' })} uitplannen voor iedereen (${items.length})?`, ok: 'Uitplannen', cancel: 'Annuleren' }).then((ok) => {
+            if (!ok) return;
+            save((pl) => {
+              for (const it of pl.items) if (!it.deleted && it.date === date && it.projectId === projectId) Object.assign(it, { deleted: true, updated: Date.now() });
+            });
+            close();
+            toast(`${label(projectId)} uitgepland`, 'ok');
           });
-          close();
-          toast(`${label(projectId)} uitgepland`, 'ok');
         }
       };
       f.onsubmit = (e) => {
@@ -1143,13 +1187,70 @@ export class Admin {
         toast(pid !== projectId ? `Aangepast: nu ${label(pid)}` : 'Aangepast', 'ok');
       };
     };
+    /**
+     * Voorbije dagen: per werknemer hoe er gewerkt werd (dagbalk), ook als het nog niet bevestigd is
+     * (dan het voorstel van gsm en badges), en welke ingeplande projecten niet aangepakt werden.
+     */
+    const adminPast = async () => {
+      const t = today();
+      const past = visibleDays(this.planView, this.planDate ?? t).filter((d) => d < t);
+      const users = emps.filter((e) => !this.planOnly || this.planOnly.has(e.username)).map((e) => e.username);
+      if (!past.length || !users.length) return null;
+      const months = [...new Set(past.map((d) => d.slice(0, 7)))];
+      const need = users.flatMap((u) => months.map((mo) => PATHS.reg(mo, u))).filter((p) => !this.ctx.store.has(p));
+      if (need.length) await this.ctx.store.sync(need).catch(() => {});
+      this.rawByDate ??= new Map();
+      if (this.hasServer()) {
+        const open = past.filter((d) => !this.rawByDate.has(d) && users.some((u) => dayState(this.ctx, u, d, null).status !== 'bevestigd'));
+        await Promise.all(open.map(async (d) => { try { this.rawByDate.set(d, await this.server(`/api/admin/raw?date=${d}`)); } catch { this.rawByDate.set(d, {}); } }));
+      }
+      const rules = rulesFrom(m);
+      const planned = alive(this.ctx.planning().items);
+      const first = (u) => (alive(m.employees).find((e) => e.username === u)?.name ?? u).split(' ')[0];
+      const pname = (pid) => projectLabel(m.projects.find((p) => p.id === pid), m) || 'Project';
+      const label = (seg) => { const p = m.projects.find((x) => x.id === seg.projectId); return m.customers.find((c) => c.id === p?.customer_id)?.name ?? p?.name ?? ''; };
+      return (d, mode) => {
+        const parts = []; let total = 0; let open = 0; let missedAll = 0;
+        for (const u of users) {
+          const st = dayState(this.ctx, u, d, this.rawByDate.get(d)?.[u] ?? null);
+          const segs = (st.segments ?? []).map((x) => ({ ...x, label: label(x) }));
+          const plan = [...new Set(planned.filter((p) => p.date === d && p.username === u && p.projectId !== LEAVE).map((p) => p.projectId))];
+          const did = new Set(segs.map((x) => x.projectId).filter(Boolean));
+          const missed = plan.filter((pid) => !did.has(pid));
+          missedAll += missed.length;
+          if (!segs.length && !missed.length && st.status !== 'nietgewerkt') continue;
+          const work = dayTotals(segs, rules).work;
+          total += work;
+          const ok = st.status === 'bevestigd';
+          if (!ok && segs.length) open++;
+          if (mode === 'week') {
+            parts.push(`<span class="ag-adm"><span class="ag-who">${esc(first(u))} · ${segs.length ? fmtHours(work) : st.status === 'nietgewerkt' ? 'niet gewerkt' : 'geen uren'}
+              ${ok ? '<em class="ag-ok">✓ bevestigd</em>' : segs.length ? '<em class="ag-prop">voorstel</em>' : ''}</span>
+              ${segs.length ? trackHtml(segs, d, [6, 19], { labels: false, status: ok ? '' : 'concept' }) : ''}
+              ${missed.map((pid) => `<span class="cal-chip mini missed" style="--h:${hue(pid)}" title="Ingepland maar niet aangepakt">${esc(pname(pid))}</span>`).join('')}</span>`);
+          }
+        }
+        if (mode === 'maand') return total || missedAll ? `<span class="ag-past ${open ? 'open' : 'ok'}">${fmtHours(total)}</span>${missedAll ? `<span class="ag-missed" title="Ingepland maar niet aangepakt">${missedAll}✕</span>` : ''}` : '';
+        return parts.join('') || '<span class="muted small">—</span>';
+      };
+    };
+    const refreshPast = async () => {
+      const key = `${this.planView}|${this.planDate}|${[...(this.planOnly ?? [])].join(',')}`;
+      this.pastKey = key;
+      const cell = await adminPast();
+      if (this.pastKey !== key || !view.isConnected) return;
+      this.pastCell = cell;
+      drawCal();
+    };
+    this.pastCell = null;
     const drawCal = () => {
-      view.querySelector('#plCal').innerHTML = planningHtml({ master: m, planning: this.ctx.planning(), view: this.planView, date: this.planDate, admin: true, selected: sel, only: this.planOnly });
+      view.querySelector('#plCal').innerHTML = planningHtml({ master: m, planning: this.ctx.planning(), view: this.planView, date: this.planDate, admin: true, selected: sel, only: this.planOnly, pastHtml: this.pastCell });
       const d = days();
       view.querySelector('#plSelText').textContent = !d.length ? 'Nog geen dagen gekozen: tik op een datum.'
         : `${d.length} dag${d.length === 1 ? '' : 'en'}: ${d.map((x) => fmtDate(x, { weekday: 'short', day: 'numeric', month: 'short' })).join(', ')}`;
     };
     drawCal();
+    refreshPast();
     const save = (fn) => { this.ctx.store.change(PATHS.planning, { items: [] }, fn); drawCal(); };
     // blokje naar een andere dag slepen: het hele blokje (alle mensen, uur, opmerking en materiaal) verhuist
     const dragged = enableChipDrag(view.querySelector('#plCal'), ({ from, projectId, ids, to }) => {
@@ -1179,7 +1280,9 @@ export class Admin {
     view.querySelector('#plWho').onchange = () => {
       const on = [...view.querySelectorAll('#plWho input:checked')].map((x) => x.value);
       this.planOnly = on.length === emps.length ? null : new Set(on);
+      this.pastCell = null;
       drawCal();
+      refreshPast();
     };
     // nieuw project vanuit de planning
     const projSel = view.querySelector('#plForm').elements.projectId;
@@ -1219,8 +1322,12 @@ export class Admin {
       const go = e.target.closest('[data-v]');
       if (go && view.querySelector('#plCal').contains(go)) {
         e.preventDefault();
+        // Dag = het dagoverzicht van die dag (alle werknemers)
+        if (go.dataset.v === 'dag') { this.date = go.dataset.d; location.hash = '#beheer/overzicht'; return; }
         this.planView = go.dataset.v; this.planDate = go.dataset.d;
-        return drawCal();
+        this.pastCell = null;
+        drawCal();
+        return refreshPast();
       }
       const day = e.target.closest('[data-day]');
       if (day) {
@@ -1238,7 +1345,8 @@ export class Admin {
         const who = (u) => !this.planOnly || this.planOnly.has(u);
         const items = alive(this.ctx.planning().items).filter((it) => src.includes(it.date) && who(it.username));
         if (!items.length) return toast('Niets om te kopiëren in deze week.', 'err');
-        if (!confirm(`${items.length} keer ingepland in week ${fmtDate(ws, { day: 'numeric', month: 'short' })} kopiëren naar de week erna?`)) return;
+        confirmDialog({ title: 'Week kopiëren?', text: `${items.length} keer ingepland in week ${fmtDate(ws, { day: 'numeric', month: 'short' })} kopiëren naar de week erna?`, ok: 'Kopiëren', cancel: 'Annuleren' }).then((ok) => {
+        if (!ok) return;
         let n = 0;
         save((pl) => {
           pl.needs ??= [];
@@ -1252,6 +1360,7 @@ export class Admin {
         this.planDate = shiftDate(ws, 7);
         drawCal();
         toast(`${n} gekopieerd naar de week erna`, 'ok');
+        });
       }
       if (act === 'workdays') {
         for (const d of visibleDays(this.planView, this.planDate ?? today())) if (isoDay(d) <= 5 && !holidayName(d)) sel.add(d);
@@ -1422,7 +1531,24 @@ export class Admin {
     const page = this.setPage ?? '';
     const host = (() => { try { return new URL(this.ctx.serverUrl()).host; } catch { return 'niet ingesteld'; } })();
     if (!page) {
-      view.innerHTML = `
+      const n = this.pendingCount();
+      const cnt = (list) => String(alive(list).length);
+      view.innerHTML = `<h1 class="page-title">Instellingen</h1>
+        ${n ? iosGroup([iosRow({ icon: '!', color: '#ff3b30', label: 'Te bevestigen', value: `<i class="nav-badge inline">${n}</i>`, href: '#beheer/nieuw', sub: 'nieuwe klanten en projecten' })]) : ''}
+        ${iosGroup([
+          iosRow({ icon: '👤', color: '#007aff', label: 'Klanten', value: cnt(m.customers), href: '#beheer/customers' }),
+          iosRow({ icon: '🏗', color: '#ff9500', label: 'Projecten', value: cnt(m.projects), href: '#beheer/projects' }),
+          iosRow({ icon: '📍', color: '#34c759', label: 'Locaties', value: cnt(m.sites), href: '#beheer/sites' }),
+          iosRow({ icon: '🛠', color: '#5856d6', label: 'Soorten werk', href: '#beheer/workTypes' }),
+          iosRow({ icon: '📦', color: '#af52de', label: 'Artikels', value: cnt(m.articles), href: '#beheer/articles' }),
+        ], { header: 'Gegevens' })}
+        ${iosGroup([
+          iosRow({ icon: '👷', color: '#ff2d55', label: 'Werknemers', value: cnt(m.employees), href: '#beheer/employees' }),
+          iosRow({ icon: '🚚', color: '#8e8e93', label: 'Leveranciers', href: '#beheer/leveranciers' }),
+          iosRow({ icon: '🏷', color: '#8e8e93', label: 'Andere badges', href: '#beheer/andere' }),
+          iosRow({ icon: '🪪', color: '#8e8e93', label: 'Badges', href: '#beheer/badges' }),
+          iosRow({ icon: '📱', color: '#8e8e93', label: 'Toestellen', href: '#beheer/toestellen' }),
+        ], { header: 'Personeel' })}
         ${iosGroup([
           google ? iosRow({ icon: '☁', color: '#34c759', label: 'Google Drive', value: esc(gs?.A?.email ?? (gs ? 'niet gekoppeld' : '')), act: 'page:google' }) : '',
           iosRow({ icon: '🛰', color: '#007aff', label: 'Verzamelserver', value: esc(host), act: 'page:server' }),

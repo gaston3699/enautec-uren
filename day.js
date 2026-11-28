@@ -464,11 +464,11 @@ const SUB = {
  * Ook zonder materiaal staat er een kaart, zodat de werknemer zelf iets kan toevoegen.
  */
 /**
- * Projectkaarten van de dag: adres en route, dan materiaal nodig (open tot je op de werf aankomt;
- * zonder locatie tot 10:00), de ToDo's (open) en het gebruikte materiaal (dicht).
- * arrived = projecten waar je vandaag al aankwam; located = de app kent je locatie van vandaag.
+ * Projectkaarten van de dag: adres en route, dan materiaal nodig (open tot je 2 uur aan het project
+ * bezig bent), de ToDo's (open) en het gebruikte materiaal (dicht).
+ * startedAt = per project wanneer je er vandaag aan begon (gsm, badge of je uren).
  */
-export function needCardsHtml(ctx, master, username, date, { arrived = new Set(), located = false } = {}) {
+export function needCardsHtml(ctx, master, username, date, { startedAt = new Map() } = {}) {
   const planned = alive(ctx.planning().items).filter((p) => p.username === username && p.date === date);
   const leave = planned.find((p) => p.projectId === LEAVE);
   // vandaag de hele dag zichtbaar; voorbije dagen niet meer (daar staan de uren)
@@ -476,9 +476,9 @@ export function needCardsHtml(ctx, master, username, date, { arrived = new Set()
     return leave ? `<section class="card day-need leave"><h2>🏖 Verlof</h2><p class="muted">${esc(leave.note || 'Ingepland als niet beschikbaar.')}</p></section>` : '';
   }
   const ids = [...new Set(planned.map((p) => p.projectId))].filter((id) => id !== LEAVE);
-  // materiaal nodig: 's ochtends open, dicht zodra je op de werf aankomt (zonder locatie: om 10:00)
+  // materiaal nodig: open, en dicht na 2 uur aan dat project bezig (nog niet begonnen = open)
   const t = today();
-  const needOpen = (id) => (date > t ? true : date < t ? false : located ? !arrived.has(id) : new Date().getHours() < 10);
+  const needOpen = (id) => (date > t ? true : date < t ? false : !(startedAt.has(id) && Date.now() >= startedAt.get(id) + 2 * 60 * MIN));
   return (leave ? `<section class="card day-need leave"><h2>🏖 Verlof</h2><p class="muted">${esc(leave.note || 'Ingepland als niet beschikbaar.')}</p></section>` : '')
     + ids.map((id) => {
       const need = needOf(ctx.planning(), date, id);
@@ -868,15 +868,16 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   }
 
   const neededHtml = () => {
-    // aangekomen op de werf van een project (gsm of badge zag je daar al vandaag)
+    // wanneer begon je vandaag aan elk project: gsm/badge (op de werf) of je eigen urenregels
     const now = Date.now();
-    const arrived = new Set();
-    for (const s of st.auto ?? []) {
-      if (s.kind !== 'werk' || s.start > now) continue;
-      if (s.projectId) arrived.add(s.projectId);
-      for (const p of master.projects) if (s.siteId && p.site_id === s.siteId) arrived.add(p.id);
+    const startedAt = new Map();
+    const mark = (pid, ts) => { if (pid && (!startedAt.has(pid) || ts < startedAt.get(pid))) startedAt.set(pid, ts); };
+    for (const s of [...(st.auto ?? []), ...segs]) {
+      if (!['werk', 'atelier'].includes(s.kind) || s.start > now) continue;
+      mark(s.projectId, s.start);
+      if (s.kind === 'werk' && s.siteId) for (const p of master.projects) if (p.site_id === s.siteId) mark(p.id, s.start);
     }
-    return needCardsHtml(ctx, master, username, date, { arrived, located: !!raw?.points?.length });
+    return needCardsHtml(ctx, master, username, date, { startedAt });
   };
   /** Afgevinkt materiaal (gedeeld met wie op hetzelfde project staat) in de vakjes zetten */
   const ck = needChecks(el, ctx, username, date, () => { draw(); ck.load(); });

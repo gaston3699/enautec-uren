@@ -325,6 +325,14 @@ store.onChange((path, source) => {
   }, 300);
 });
 
+// beheer: de rode bolletjes in de balk bijwerken als er iets verandert (bevestigd, nieuw project, …)
+let navTimer = null;
+store.onChange(() => {
+  if (!location.hash.startsWith('#beheer') || !admin.tab) return;
+  clearTimeout(navTimer);
+  navTimer = setTimeout(() => setNav('beheer:' + admin.groupOf(admin.tab)), 200);
+});
+
 // ---------- Navigatie ----------
 function currentDate() {
   const [view, arg] = location.hash.slice(1).split('/');
@@ -336,12 +344,24 @@ const $switch = document.getElementById('modeSwitch');
 /** Navigatie: onderaan de werknemerstabs; bovenaan een knop om te wisselen tussen werknemer en beheer */
 function setNav(active) {
   const dev = device();
-  const adminView = active === 'beheer';
+  // beheer: 'beheer' of 'beheer:<groep>' (agenda, projecten, facturatie, instellingen)
+  const adminView = active === 'beheer' || String(active).startsWith('beheer:');
   // Dag, Planning en Overzicht zitten samen onder Agenda
   if (['dag', 'planning', 'overzicht', 'agenda'].includes(active)) active = 'dag';
-  const items = [['dag', 'Agenda', '🗓️'], ['todo', 'Projecten', '📁'], ['meer', 'Meer', '⚙']];
-  $nav.innerHTML = items.map(([k, label, icon]) => `<a href="#${k}" class="${k === active ? 'active' : ''}"><span aria-hidden="true">${icon}</span>${label}</a>`).join('');
-  $nav.hidden = adminView || !dev || (!store.drive && !TEST);
+  // rood bolletje met het aantal dat nog bevestigd moet worden
+  const dot = (n) => (n ? `<i class="nav-badge">${n}</i>` : '');
+  if (adminView) {
+    const grp = String(active).split(':')[1] ?? 'agenda';
+    const c = admin.counts();
+    const items = [['beheer/planning', 'Agenda', '🗓️', 'agenda', 0], ['beheer/todo', 'Projecten', '📁', 'projecten', c.projecten],
+      ['beheer/export', 'Facturatie', '🧾', 'facturatie', 0], ['beheer/instellingen', 'Instellingen', '⚙', 'instellingen', c.instellingen]];
+    $nav.innerHTML = items.map(([href, label, icon, k, n]) => `<a href="#${href}" class="${k === grp ? 'active' : ''}"><span aria-hidden="true">${icon}</span>${label}${dot(n)}</a>`).join('');
+    $nav.hidden = false;
+  } else {
+    const items = [['dag', 'Agenda', '🗓️'], ['todo', 'Projecten', '📁'], ['meer', 'Instellingen', '⚙']];
+    $nav.innerHTML = items.map(([k, label, icon]) => `<a href="#${k}" class="${k === active ? 'active' : ''}"><span aria-hidden="true">${icon}</span>${label}</a>`).join('');
+    $nav.hidden = !dev || (!store.drive && !TEST);
+  }
   document.body.classList.toggle('admin-mode', adminView);
   if (adminView && (dev?.session || adminKey())) {
     // zonder werknemerssessie (enkel beheersleutel) leidt de knop naar het aanmeldscherm
@@ -367,14 +387,14 @@ function route() {
   if (GOOGLE || TEST) {
     // niet aangemeld: enkel een beheerder met beheersleutel mag (naar het beheer); anders aanmelden
     // (de beheersleutel geeft enkel toegang tot het beheer; de werknemersweergave vraagt altijd aanmelden)
-    if (!hasSession) return adminKey() && view === 'beheer' ? viewAdmin(rest[0] || 'overzicht') : viewLogin();
+    if (!hasSession) return adminKey() && view === 'beheer' ? viewAdmin(rest[0] || 'planning') : viewLogin();
     // eerste keer aangemeld op een gsm: eerst de verplichte stappen
     // vanuit Meer geopend en de werknemer tikt een ander tabblad aan: de stap sluiten
     const ss = lsGet(SETUP);
     if (ss?.from && !ss.done && location.hash !== ss.from) lsSet(SETUP, { ...ss, done: true, step: null, only: null, from: null });
     if (needsSetup()) return viewSetup();
   } else if (!dev) return viewWho();
-  if (view === 'beheer') return viewAdmin(rest[0] || 'overzicht');
+  if (view === 'beheer') return viewAdmin(rest[0] || 'planning');
   if (view === 'agenda') return viewAgenda(rest);
   // oude adressen (Planning, Overzicht) → Agenda
   if (view === 'planning') return location.replace(rest[0] === 'dag' ? `#dag/${isDate(rest[1]) ? rest[1] : today()}` : `#agenda/${rest[0] === 'maand' ? 'maand' : 'week'}/${isDate(rest[1]) ? rest[1] : today()}${rest[2] ? `/${rest[2]}` : ''}`);
@@ -1070,7 +1090,7 @@ async function viewMore(sub = '') {
   const appUrl = location.origin + location.pathname.replace(/index\.html$/, '');
   const storeName = TEST ? 'Testmodus' : acc ? STORE_NAME : GOOGLE ? 'Google Drive' : 'Niet aangemeld';
   const navName = (NAV_APPS.find(([v]) => v === (prefs().nav ?? defaultNav())) ?? NAV_APPS[0])[1];
-  const back = () => iosPageHead(esc({ account: name, pauze: 'Standaardpauze', weergave: 'Weergave', meldingen: 'Meldingen', navigatie: 'Navigatie', owntracks: 'OwnTracks', widget: 'Widget en snelkoppelingen', beginscherm: 'App op je beginscherm', opslag: 'Opslag' }[sub] ?? ''), '#meer', 'Meer');
+  const back = () => iosPageHead(esc({ account: name, pauze: 'Standaardpauze', weergave: 'Weergave', meldingen: 'Meldingen', navigatie: 'Navigatie', owntracks: 'OwnTracks', widget: 'Widget en snelkoppelingen', beginscherm: 'App op je beginscherm', opslag: 'Opslag' }[sub] ?? ''), '#meer', 'Instellingen');
   const pages = {
     account: () => `${back()}
       ${iosGroup([iosRow({ label: 'Gebruikersnaam', value: esc(dev.username) }), me.isAdmin ? iosRow({ label: 'Rol', value: 'Beheerder' }) : ''])}
@@ -1280,8 +1300,10 @@ async function viewAdmin(tab) {
     };
     return;
   }
-  $main.innerHTML = '<h1 class="page-title">Beheer</h1><div id="adminRoot"></div>';
+  $main.innerHTML = '<div id="adminRoot"></div>';
   admin.render($main.querySelector('#adminRoot'), tab);
+  // balk onderaan: de groep van dit tabblad actief, met de rode bolletjes
+  setNav(`beheer:${admin.groupOf(tab)}`);
 }
 
 /** Oude koppellink "…#koppel=gebruiker.code&s=<server>": nog enkel om een eerste wachtwoord te kiezen */

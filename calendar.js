@@ -236,7 +236,7 @@ export function planningHtml({ master: m, planning, username, of = null, view = 
   const ofPart = of !== username ? `/${encodeURIComponent(of)}` : '';
   const link = (v, d) => (admin ? '#' : agenda ? (v === 'dag' ? `#dag/${d}` : `#agenda/${v}/${d}${ofPart}`) : `#planning/${v}/${d}${ofPart}`);
   // agenda: een voorbije dag toont de uren in plaats van de planning
-  const past = (d, mode) => (agenda && pastHtml && d < t ? pastHtml(d, mode) : null);
+  const past = (d, mode) => (pastHtml && d < t ? pastHtml(d, mode) : null);
   const nav = (v, d) => `href="${link(v, d)}" data-v="${v}" data-d="${d}"`;
   const sel = (d) => (selected.has(d) ? 'sel' : '');
   // werknemer: dag openen; beheer: dag (de)selecteren
