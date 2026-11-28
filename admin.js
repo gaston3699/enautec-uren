@@ -9,7 +9,7 @@ import { readTable } from './xlsx.js';
 import { workTypesOf, DEFAULT_WORK_TYPES, LOAD_WORK_TYPE, similarTo, workTypeOptions, newProjectDialog } from './projects.js';
 import { renderTodo, todoToConfirm } from './todo.js';
 import { weekStart, weekNumber, monthDays, shiftMonth, isoDay, holidayName } from './periods.js';
-import { planningHtml, visibleDays, needId, needOf, LEAVE, enableChipDrag } from './calendar.js';
+import { planningHtml, visibleDays, needOf, LEAVE, enableChipDrag, projectNeedLines, setProjectNeed, addProjectNeed } from './calendar.js';
 import { esc, uid, alive, byName, projectLabel, toast, copyText, sha256, personPickHtml, info, fold, iosGroup, iosRow, matRowHtml, matAddHtml, wireSwipe } from './ui.js';
 
 /**
@@ -40,6 +40,7 @@ const ENTITIES = {
       { k: 'loxone_user', label: 'Loxone-gebruiker' },
       { k: 'start_date', label: 'Uren tellen vanaf', type: 'date', noList: true, help: 'leeg = eerste ingegeven dag' },
       { k: 'is_admin', label: 'Beheerder', type: 'bool', def: false },
+      { k: 'no_confirm_projects', label: 'Nieuwe projecten zonder bevestiging', type: 'bool', def: false, noList: true, help: 'enkel voor een beheerder: projecten en klanten die hij aanmaakt hoeven niet meer bevestigd te worden' },
       { k: 'own_material', label: 'Eigen materiaal (zelfstandige)', type: 'bool', def: false, noList: true, help: 'bij gebruikt materiaal een vinkje "eigen materiaal": dat rekent hij zelf aan' },
       { k: 'has_password', label: 'Wachtwoord', type: 'bool', def: false, noForm: true },
       { k: 'active', label: 'Actief', type: 'bool' },
@@ -980,7 +981,7 @@ export class Admin {
           <label class="q-field"><span>Uur (mag leeg)</span><input name="time" type="time" step="900" style="max-width:9em"></label>
           ${personPickHtml({ name: 'who', label: 'Werknemers', empty: 'Kies werknemers', people: emps.map((e) => ({ value: e.username, label: e.name })) })}
           <label class="q-field"><span>Opmerking (mag leeg)</span><input name="note" placeholder="bv. sleutel bij buren"></label>
-          <fieldset class="plan-need"><legend>Materiaal nodig (mag leeg)${info("Staat 's ochtends in het widget en in de planning van wie op dit project staat. Geldt voor alle geselecteerde dagen.")}</legend>
+          <fieldset class="plan-need"><legend>Materiaal nodig (mag leeg)${info("Staat 's ochtends in het widget en in de planning van wie op dit project staat. Hoort bij het project: staat bij elke geplande dag van dat project.")}</legend>
             <div class="need-lines" id="plNeed"></div>
             ${matAddHtml('need-add')}</fieldset>
           <div class="row"><button class="primary">Inplannen</button><button type="button" class="secondary danger-text" data-act="unplan">Uitplannen</button></div>
@@ -1000,13 +1001,8 @@ export class Admin {
       const q = r.querySelector('.nd-qty').value;
       return { description: r.querySelector('.nd-desc').value.trim(), qty: q === '' ? null : Number(q), unit: r.querySelector('.nd-unit').value.trim() || null };
     }).filter((l) => l.description);
-    const setNeed = (pl, date, projectId, lines) => {
-      pl.needs ??= [];
-      const id = needId(date, projectId);
-      const cur = pl.needs.find((n) => n.id === id);
-      if (cur) Object.assign(cur, { lines, deleted: !lines.length, updated: Date.now() });
-      else if (lines.length) pl.needs.push({ id, date, projectId, lines, updated: Date.now() });
-    };
+    // materiaal nodig hoort bij het project (staat bij elke geplande dag); de datum doet er niet meer toe
+    const setNeed = (pl, _date, projectId, lines) => setProjectNeed(pl, projectId, lines);
     wireSwipe(view.querySelector('#plNeed') ?? view, (box) => box.remove());
     view.addEventListener('input', (e) => {
       if (!e.target.classList.contains('nd-desc')) return;
@@ -1015,15 +1011,14 @@ export class Admin {
       if (art?.unit && !unit.value) unit.value = art.unit;
     });
     const editNeed = (date, projectId) => {
-      const cur = needOf(this.ctx.planning(), date, projectId);
+      const cur = projectNeedLines(this.ctx.planning(), projectId, { from: today() < date ? today() : date });
       const wrap = document.createElement('div');
       wrap.className = 'modal-backdrop';
       wrap.innerHTML = `<form class="modal" role="dialog" aria-modal="true" aria-labelledby="ndTitle">
         <h2 id="ndTitle">🧰 Materiaal nodig</h2>
-        <p class="muted small">${esc(projectLabel(m.projects.find((p) => p.id === projectId), m))} · ${esc(fmtDate(date))}</p>
-        <div class="need-lines">${(cur?.lines ?? []).map(needRow).join('') || needRow()}</div>
+        <p class="muted small">${esc(projectLabel(m.projects.find((p) => p.id === projectId), m))} · voor alle geplande dagen van dit project</p>
+        <div class="need-lines">${cur.map(needRow).join('') || needRow()}</div>
         ${matAddHtml('need-add')}
-        <label class="check-row" style="margin-top:10px"><span>Ook voor de andere geplande dagen van dit project in deze ${this.planView === 'maand' ? 'maand' : 'week'}</span><input type="checkbox" class="ios-switch" name="all"></label>
         <div class="row modal-actions"><button type="button" class="secondary" data-act="cancel">Annuleren</button><button class="primary">Bewaren</button></div>
       </form>`;
       // artikels voorstellen ook in de popup (de lijst staat in het beheerscherm)
@@ -1046,13 +1041,9 @@ export class Admin {
       f.onsubmit = (e) => {
         e.preventDefault();
         const lines = readNeed(f);
-        const dates = f.elements.all.checked
-          ? [...new Set(alive(this.ctx.planning().items).filter((it) => it.projectId === projectId && visibleDays(this.planView === 'maand' ? 'maand' : 'week', date).includes(it.date)).map((it) => it.date))]
-          : [date];
-        if (!dates.includes(date)) dates.push(date);
-        save((pl) => { for (const d of dates) setNeed(pl, d, projectId, lines); });
+        save((pl) => setProjectNeed(pl, projectId, lines));
         wrap.remove();
-        toast(lines.length ? `Materiaal bewaard (${dates.length} dag${dates.length === 1 ? '' : 'en'})` : 'Materiaal verwijderd', 'ok');
+        toast(lines.length ? 'Materiaal bewaard (voor alle geplande dagen van dit project)' : 'Materiaal verwijderd', 'ok');
       };
     };
     /**
@@ -1115,7 +1106,6 @@ export class Admin {
           if (!confirm(`${label(projectId)} op ${fmtDate(date, { weekday: 'long', day: 'numeric', month: 'short' })} uitplannen voor iedereen (${items.length})?`)) return;
           save((pl) => {
             for (const it of pl.items) if (!it.deleted && it.date === date && it.projectId === projectId) Object.assign(it, { deleted: true, updated: Date.now() });
-            setNeed(pl, date, projectId, []);
           });
           close();
           toast(`${label(projectId)} uitgepland`, 'ok');
@@ -1146,8 +1136,8 @@ export class Admin {
             if (pl.items.some((x) => !x.deleted && x.date === date && x.username === username && x.projectId === pid)) continue;
             pl.items.push({ id: uid(), date, username, projectId: pid, note: n, ...(t ? { time: t } : {}), updated: now });
           }
-          if (pid !== projectId) setNeed(pl, date, projectId, []);
-          if (pid !== LEAVE) setNeed(pl, date, pid, lines);
+          // materiaal hoort bij het project: bij een ander project de regels daar bijvoegen
+          if (pid !== LEAVE) { if (pid !== projectId) addProjectNeed(pl, pid, lines, today()); else setNeed(pl, date, pid, lines); }
         });
         close();
         toast(pid !== projectId ? `Aangepast: nu ${label(pid)}` : 'Aangepast', 'ok');
@@ -1171,11 +1161,6 @@ export class Admin {
           if (dup) Object.assign(it, { deleted: true, updated: Date.now() });
           else Object.assign(it, { date: to, updated: Date.now() });
           n++;
-        }
-        const need = needOf(pl, from, projectId);
-        if (need?.lines?.length && !needOf(pl, to, projectId)?.lines?.length) {
-          setNeed(pl, to, projectId, need.lines.map((l) => ({ ...l })));
-          setNeed(pl, from, projectId, []);
         }
       });
       const nm = projectId === LEAVE ? 'Verlof' : projectLabel(m.projects.find((p) => p.id === projectId), m);
@@ -1262,8 +1247,6 @@ export class Admin {
             if (pl.items.some((x) => !x.deleted && x.date === date && x.username === it.username && x.projectId === it.projectId)) continue;
             pl.items.push({ id: uid(), date, username: it.username, projectId: it.projectId, note: it.note ?? '', ...(it.time ? { time: it.time } : {}), updated: Date.now() });
             n++;
-            const need = needOf(pl, it.date, it.projectId);
-            if (need?.lines?.length && !needOf(pl, date, it.projectId)) setNeed(pl, date, it.projectId, need.lines.map((l) => ({ ...l })));
           }
         });
         this.planDate = shiftDate(ws, 7);
@@ -1303,7 +1286,7 @@ export class Admin {
       const lines = readNeed(view.querySelector('#plNeed'));
       save((pl) => {
         for (const date of d) {
-          if (lines.length) setNeed(pl, date, f.projectId.value, lines);
+          if (lines.length) addProjectNeed(pl, f.projectId.value, lines, today());
           for (const username of who) {
             const same = pl.items.find((x) => !x.deleted && x.date === date && x.username === username && x.projectId === f.projectId.value);
             if (same) {

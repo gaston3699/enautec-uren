@@ -28,7 +28,7 @@ export const OFFER = '__offerte';
 export const notesOrder = (list) => [...list].sort((a, b) => Number(!!a.done) - Number(!!b.done)
   || (a.done ? (b.done_at ?? 0) - (a.done_at ?? 0) : (a.at ?? 0) - (b.at ?? 0)));
 
-function change(ctx, fn) {
+export function change(ctx, fn) {
   ctx.store.change(PATHS.todos, EMPTY(), (doc) => { doc.items ??= []; fn(doc); });
 }
 
@@ -67,6 +67,21 @@ async function shrink(file) {
   return new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.82));
 }
 
+/** Foto's uploaden naar de opslag (map todo-fotos); geeft [{ name, by, at }] terug */
+export async function uploadPhotos(ctx, files, by, prefix = 'p') {
+  const drive = ctx.store.drive;
+  if (!drive?.upload) throw new Error('Foto\'s bewaren kan enkel met verbinding met de opslag.');
+  const names = [];
+  for (const f of files) {
+    if (!f.type.startsWith('image/')) continue;
+    const blob = await shrink(f);
+    const name = `${prefix}-${uid()}.jpg`;
+    await drive.upload(PATHS.todoPhoto(name), blob, 'image/jpeg');
+    names.push({ name, by, at: Date.now() });
+  }
+  return names;
+}
+
 /** Foto's uploaden naar de opslag en aan het puntje koppelen */
 async function addPhotos(ctx, itemId, files, by) {
   const drive = ctx.store.drive;
@@ -98,7 +113,7 @@ async function photoUrl(ctx, name) {
 }
 
 /** Foto's in een container laden (miniaturen; tik = groot) */
-function loadPhotos(ctx, box) {
+export function loadPhotos(ctx, box) {
   box.querySelectorAll('[data-photo]').forEach(async (el) => {
     try {
       const url = await photoUrl(ctx, el.dataset.photo);
@@ -108,7 +123,7 @@ function loadPhotos(ctx, box) {
 }
 
 /** Foto groot tonen; met meerdere foto's: vegen of pijltjes om door te bladeren */
-function showPhoto(urls, start = 0) {
+export function showPhoto(urls, start = 0) {
   if (typeof urls === 'string') urls = [urls];
   let i = Math.max(0, Math.min(urls.length - 1, start));
   const wrap = document.createElement('div');
@@ -143,7 +158,7 @@ function showPhoto(urls, start = 0) {
 }
 
 /** Detailvenster van een puntje: uitleg, foto's, foto's toevoegen, uitleg aanpassen */
-function openDetail(ctx, id, { me, name, label, asAdmin, onSaved, projectOptions }) {
+export function openDetail(ctx, id, { me, name, label, asAdmin, onSaved, projectOptions }) {
   const t = todoItems(ctx).find((x) => x.id === id);
   if (!t) return;
   const wrap = document.createElement('div');

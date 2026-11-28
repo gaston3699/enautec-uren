@@ -68,15 +68,34 @@ export const similarTo = (list, name, min = 0.45) => list
 
 /** Wie maakt iets aan (voor "te bevestigen" bij de beheerder) */
 const creator = (ctx) => ctx.me?.()?.username ?? null;
+/**
+ * Moet wat deze persoon aanmaakt nog bevestigd worden? Niet bij een beheerder met het vinkje
+ * "Nieuwe projecten zonder bevestiging" (Beheer → Personeel).
+ */
+export const needsConfirm = (ctx) => {
+  const u = creator(ctx);
+  const e = alive(ctx.master().employees ?? []).find((x) => x.username === u);
+  const yes = (v) => v === true || v === 1 || v === 'true';
+  return !(e && yes(e.is_admin) && yes(e.no_confirm_projects));
+};
+
+/** Nieuwe klant (enkel de naam; de beheerder vult later aan) */
+export function createCustomer(ctx, name) {
+  const c = { id: uid(), name: String(name).trim(), ...(needsConfirm(ctx) ? { pending: true } : {}), created_by: creator(ctx), created_at: Date.now(), updated: Date.now() };
+  ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { (mm.customers ??= []).push(c); });
+  return c;
+}
 
 /**
  * Project bewaren in de stamgegevens; geeft het nieuwe project terug.
  * Aangemaakt vanuit de werknemersweergave → "te bevestigen" door de beheerder (samenvoegen of bevestigen).
  */
-export function createProject(ctx, { name, customerId = null, siteId = null, code = '', workType = null }) {
+export function createProject(ctx, { name, customerId = null, siteId = null, code = '', workType = null, stage = null, billing = null }) {
   const p = {
     id: uid(), name: name.trim(), code: code.trim(), customer_id: customerId || null, site_id: siteId || null, work_type: workType || null,
-    active: true, pending: true, created_by: creator(ctx), created_at: Date.now(), updated: Date.now(),
+    active: true, ...(needsConfirm(ctx) ? { pending: true } : {}), created_by: creator(ctx), created_at: Date.now(), updated: Date.now(),
+    // stage 'offerte' = nog een offerte (tabblad Projecten → Offerte); billing = 'regie' of 'offerte'
+    ...(stage ? { stage } : {}), ...(billing ? { billing } : {}),
   };
   ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { (mm.projects ??= []).push(p); });
   return p;
@@ -86,32 +105,56 @@ export function createProject(ctx, { name, customerId = null, siteId = null, cod
  * Venster "Nieuw project": naam, klant (voorgekozen) en type werk.
  * Geeft het nieuwe project terug, of null bij annuleren.
  */
-export function newProjectDialog(ctx, { customerId = null, siteId = null, workType = null } = {}) {
+export function newProjectDialog(ctx, { customerId = null, siteId = null, workType = null, offer = false } = {}) {
   const m = ctx.master();
   const customers = alive(m.customers).sort(byName);
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-backdrop';
     wrap.innerHTML = `<form class="modal" role="dialog" aria-modal="true" aria-labelledby="npTitle">
-      <h2 id="npTitle">Nieuw project${info('Bestaat het project al? Kies het dan liever uit de lijst. Een nieuw project wordt nog nagekeken door de beheerder.')}</h2>
+      <h2 id="npTitle">${offer ? 'Nieuwe offerte' : 'Nieuw project'}${offer ? '' : info('Bestaat het project al? Kies het dan liever uit de lijst.')}</h2>
       <div class="form-grid">
-        <label><span>Naam van het project</span><input name="name" required placeholder="bv. Renovatie keuken" autocomplete="off"></label>
+        <label><span>${offer ? 'Titel' : 'Naam van het project'}</span><input name="name" required placeholder="bv. Renovatie keuken" autocomplete="off"></label>
         <label><span>Klant</span><select name="customer"><option value="">— geen klant (bv. intern) —</option>
-          ${customers.map((c) => `<option value="${esc(c.id)}" ${c.id === customerId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+          ${customers.map((c) => `<option value="${esc(c.id)}" ${c.id === customerId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+          <option value="__newcust">+ Nieuwe klant…</option></select></label>
+        <label class="np-newcust" hidden><span>Naam van de nieuwe klant</span><input name="newCustomer" autocomplete="off" placeholder="bv. Janssens Peter"></label>
+        ${offer ? '' : `<div class="seg-ctl np-billing" role="group" aria-label="Regie of op offerte"><button type="button" class="on" data-billing="regie">In regie</button><button type="button" data-billing="offerte">Op offerte</button></div>
         <label><span>Type werk</span><select name="workType">${workTypeOptions(m, workType)}</select></label>
-        <label><span>Projectcode (mag leeg)</span><input name="code" autocomplete="off"></label>
+        <label><span>Projectcode (mag leeg)</span><input name="code" autocomplete="off"></label>`}
       </div>
-      <div class="row modal-actions"><button type="button" class="secondary" data-a="cancel">Annuleren</button><button class="primary">Project aanmaken</button></div>
+      <div class="row modal-actions"><button type="button" class="secondary" data-a="cancel">Annuleren</button><button class="primary">${offer ? 'Offerte aanmaken' : 'Project aanmaken'}</button></div>
     </form>`;
     const form = wrap.querySelector('form');
     const done = (v) => { wrap.remove(); resolve(v); };
-    wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.closest('[data-a=cancel]')) done(null); });
+    let billing = 'regie';
+    wrap.addEventListener('click', (e) => {
+      if (e.target === wrap || e.target.closest('[data-a=cancel]')) return done(null);
+      const b = e.target.closest('[data-billing]');
+      if (b) { billing = b.dataset.billing; form.querySelectorAll('[data-billing]').forEach((x) => x.classList.toggle('on', x === b)); }
+    });
+    // nieuwe klant: naam invullen
+    form.elements.customer.addEventListener('change', () => {
+      const nw = form.elements.customer.value === '__newcust';
+      form.querySelector('.np-newcust').hidden = !nw;
+      form.elements.newCustomer.required = nw;
+      if (nw) form.elements.newCustomer.focus();
+    });
     form.onsubmit = (e) => {
       e.preventDefault();
       const name = form.elements.name.value.trim();
       if (!name) return;
-      const cid = form.elements.customer.value || null;
-      done(createProject(ctx, { name, customerId: cid, siteId: cid && cid === customerId ? siteId : null, code: form.elements.code.value, workType: form.elements.workType.value || null }));
+      let cid = form.elements.customer.value || null;
+      if (cid === '__newcust') {
+        const cn = form.elements.newCustomer.value.trim();
+        if (!cn) return;
+        cid = createCustomer(ctx, cn).id;
+      }
+      done(createProject(ctx, {
+        name, customerId: cid, siteId: cid && cid === customerId ? siteId : null,
+        code: form.elements.code?.value ?? '', workType: form.elements.workType?.value || null,
+        ...(offer ? { stage: 'offerte' } : { billing }),
+      }));
     };
     document.body.append(wrap);
     form.elements.name.focus();

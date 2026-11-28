@@ -13,7 +13,7 @@ import { seedDemo } from './demo.js';
 import { initUpdates, confirmDialog } from './update.js';
 import { ensureMonths, openDays, openDaysButton, yearHtml, agendaPast } from './report.js';
 import { initCombos } from './combo.js';
-import { renderTodo } from './todo.js';
+import { renderProjects } from './projecten.js';
 import { planningHtml, NAV_APPS, defaultNav, AGENDA_VIEWS, visibleDays } from './calendar.js';
 import { weekStart, shiftMonth, monthDays } from './periods.js';
 import { pushSupport, enablePush, disablePush, currentSubscription, syncPlaces, syncPlanning, renderQuestion } from './questions.js';
@@ -339,7 +339,7 @@ function setNav(active) {
   const adminView = active === 'beheer';
   // Dag, Planning en Overzicht zitten samen onder Agenda
   if (['dag', 'planning', 'overzicht', 'agenda'].includes(active)) active = 'dag';
-  const items = [['dag', 'Agenda', '🗓️'], ['todo', 'ToDo', '✅'], ['meer', 'Meer', '⚙']];
+  const items = [['dag', 'Agenda', '🗓️'], ['todo', 'Projecten', '📁'], ['meer', 'Meer', '⚙']];
   $nav.innerHTML = items.map(([k, label, icon]) => `<a href="#${k}" class="${k === active ? 'active' : ''}"><span aria-hidden="true">${icon}</span>${label}</a>`).join('');
   $nav.hidden = adminView || !dev || (!store.drive && !TEST);
   document.body.classList.toggle('admin-mode', adminView);
@@ -378,7 +378,12 @@ function route() {
   if (view === 'agenda') return viewAgenda(rest);
   // oude adressen (Planning, Overzicht) → Agenda
   if (view === 'planning') return location.replace(rest[0] === 'dag' ? `#dag/${isDate(rest[1]) ? rest[1] : today()}` : `#agenda/${rest[0] === 'maand' ? 'maand' : 'week'}/${isDate(rest[1]) ? rest[1] : today()}${rest[2] ? `/${rest[2]}` : ''}`);
-  if (view === 'todo') { setNav('todo'); return renderTodo($main, { ctx }); }
+  if (view === 'todo' || view === 'projecten') {
+    setNav('todo');
+    // eigen container: zijn knoppen verdwijnen mee als je naar een ander tabblad gaat
+    $main.innerHTML = '<div class="pp-root"></div>';
+    return renderProjects($main.firstElementChild, { ctx });
+  }
   if (view === 'overzicht') return location.replace(`#agenda/${['maand', 'jaar'].includes(rest[0]) ? rest[0] : 'week'}/${isDate(rest[1]) ? rest[1] : /^\d{4}-\d{2}$/.test(rest[1] ?? '') ? `${rest[1]}-01` : /^\d{4}$/.test(rest[1] ?? '') ? `${rest[1]}-01-01` : today()}`);
   if (view === 'meer') return viewMore(rest[0] ?? '');
   if (view === 'vraag') return viewQuestion(rest[0]);
@@ -896,11 +901,20 @@ async function viewAgenda([view = 'week', date, of] = []) {
   const here = location.hash;
   const dates = visibleDays(view, date);
   const mine = of.split(',').includes(me);
-  if (mine) await ensureMonths(ctx, me, [...new Set(dates.filter((d) => d < today()).map((d) => d.slice(0, 7)))]);
+  // voorbije dagen: de uren van iedereen die aangevinkt is (ook collega's)
+  const users = of.split(',').filter(Boolean);
+  const months = [...new Set(dates.filter((d) => d < today()).map((d) => d.slice(0, 7)))];
+  await Promise.all(users.map((u) => ensureMonths(ctx, u, months)));
   if (location.hash !== here) return; // intussen elders naartoe
-  const past = mine ? agendaPast(ctx, me, dates) : null;
-  const footer = past?.work ? `<div class="period-total"><span>Gewerkt ${view === 'week' ? 'deze week' : 'deze maand'}</span><b>${fmtHours(past.work)}</b></div>` : '';
-  $main.innerHTML = planningHtml({ master: ctx.master(), planning: ctx.planning(), username: me, of, view, date, nav: prefs().nav ?? null, agenda: true, pastHtml: past?.cell ?? null, footer })
+  const pasts = users.map((u) => ({ u, p: agendaPast(ctx, u, dates) }));
+  const multi = users.length > 1;
+  const first = (u) => (u === me ? 'Jij' : (alive(ctx.master().employees).find((e) => e.username === u)?.name ?? u).split(' ')[0]);
+  const pastCell = (d, mode) => (multi
+    ? pasts.map(({ u, p }) => { const c = p.cell(d, mode); return c && !c.includes('muted small">—') ? `<span class="ag-who">${esc(first(u))}</span>${c}` : ''; }).join('') || (mode === 'week' ? '<span class="muted small">—</span>' : '')
+    : pasts[0].p.cell(d, mode));
+  const work = pasts.find((x) => x.u === me)?.p.work ?? 0;
+  const footer = work ? `<div class="period-total"><span>Gewerkt ${view === 'week' ? 'deze week' : 'deze maand'}</span><b>${fmtHours(work)}</b></div>` : '';
+  $main.innerHTML = planningHtml({ master: ctx.master(), planning: ctx.planning(), username: me, of, view, date, nav: prefs().nav ?? null, agenda: true, pastHtml: pastCell, footer })
     + (mine ? openDaysButton(ctx, me) : '');
   // de dagen een voor een nakijken: na bevestigen meteen naar de volgende
   $main.querySelector('[data-confirm-run]')?.addEventListener('click', () => { try { sessionStorage.setItem(CONFIRM_RUN, '1'); } catch { /* geblokkeerd */ } });
@@ -1099,7 +1113,7 @@ async function viewMore(sub = '') {
       ${iosGroup([iosRow({ label: TEST ? 'Testmodus' : acc ? STORE_NAME : GOOGLE ? 'Google Drive' : 'Opslag', value: TEST ? 'enkel deze browser' : acc ? esc(acc.username || acc.name) : GOOGLE ? 'via de beheerder' : 'niet aangemeld' }),
         iosRow({ label: 'Nu synchroniseren', act: 'sync' }), TEST ? iosRow({ label: 'Testgegevens wissen', act: 'testreset', danger: true }) : ''])}`,
   };
-  $main.innerHTML = pages[sub] ? pages[sub]() : `<h1 class="page-title">Meer</h1>
+  $main.innerHTML = pages[sub] ? pages[sub]() : `
     <a class="ios-profile" href="#meer/account"><span class="ios-avatar">${esc(initials(name) || '?')}</span>
       <span class="ios-label"><b>${esc(name)}</b><small>Account, wachtwoord en toestellen${me.isAdmin ? ' · beheerder' : ''}</small></span><span class="ios-chev" aria-hidden="true">›</span></a>
     ${iosGroup([

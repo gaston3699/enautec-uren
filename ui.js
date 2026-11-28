@@ -215,7 +215,7 @@ export function wireSwipe(el, onDelete) {
   const down = (e) => {
     const box = e.target.closest('.mat-swipe.can-swipe');
     if (!box || e.target.closest('select') || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    s = { box, row: box.querySelector('.mat'), x0: e.clientX, y0: e.clientY, t0: Date.now(), dx: 0, mode: null, id: e.pointerId };
+    s = { box, row: box.querySelector('.mat, .swipe-row'), x0: e.clientX, y0: e.clientY, t0: Date.now(), dx: 0, mode: null, id: e.pointerId };
   };
   const move = (e) => {
     if (!s || e.pointerId !== s.id) return;

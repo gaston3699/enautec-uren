@@ -7,8 +7,9 @@ import { confirmDialog } from './update.js';
 import { workTypeOptions, workTypeName, newProjectDialog, defaultWorkType, workTypesOf, LOAD_WORK_TYPE, SHORT_ATELIER_MIN, needsProject, workTypeNoProject } from './projects.js';
 import { parseTime, weekStart, expectedMinutes, monthDays, holidayName } from './periods.js';
 import { trackHtml, legendHtml, counterHtml, hourRange, gapsOf, dayTotals, savedDays, CAT } from './report.js';
-import { needOf, needHtml, hue, LEAVE, routeUrl } from './calendar.js';
+import { needOf, needHtml, hue, LEAVE, routeUrl, addProjectNeed } from './calendar.js';
 import { parseNeedLine, needKey } from './needs.js';
+import { todoSectionHtml, usedSectionHtml, wireProjectPanel } from './projecten.js';
 
 const TRAVEL = new Set(['verplaatsing', 'woon-werk']);
 const WORKLIKE = new Set(['werk', 'atelier', 'leverancier']);
@@ -462,7 +463,12 @@ const SUB = {
  * "Mee te nemen" per ingepland project: afvinken en zelf iets toevoegen.
  * Ook zonder materiaal staat er een kaart, zodat de werknemer zelf iets kan toevoegen.
  */
-export function needCardsHtml(ctx, master, username, date) {
+/**
+ * Projectkaarten van de dag: adres en route, dan materiaal nodig (open tot je op de werf aankomt;
+ * zonder locatie tot 10:00), de ToDo's (open) en het gebruikte materiaal (dicht).
+ * arrived = projecten waar je vandaag al aankwam; located = de app kent je locatie van vandaag.
+ */
+export function needCardsHtml(ctx, master, username, date, { arrived = new Set(), located = false } = {}) {
   const planned = alive(ctx.planning().items).filter((p) => p.username === username && p.date === date);
   const leave = planned.find((p) => p.projectId === LEAVE);
   // vandaag de hele dag zichtbaar; voorbije dagen niet meer (daar staan de uren)
@@ -470,6 +476,9 @@ export function needCardsHtml(ctx, master, username, date) {
     return leave ? `<section class="card day-need leave"><h2>🏖 Verlof</h2><p class="muted">${esc(leave.note || 'Ingepland als niet beschikbaar.')}</p></section>` : '';
   }
   const ids = [...new Set(planned.map((p) => p.projectId))].filter((id) => id !== LEAVE);
+  // materiaal nodig: 's ochtends open, dicht zodra je op de werf aankomt (zonder locatie: om 10:00)
+  const t = today();
+  const needOpen = (id) => (date > t ? true : date < t ? false : located ? !arrived.has(id) : new Date().getHours() < 10);
   return (leave ? `<section class="card day-need leave"><h2>🏖 Verlof</h2><p class="muted">${esc(leave.note || 'Ingepland als niet beschikbaar.')}</p></section>` : '')
     + ids.map((id) => {
       const need = needOf(ctx.planning(), date, id);
@@ -487,13 +496,13 @@ export function needCardsHtml(ctx, master, username, date) {
       const body = `${site ? `<p class="need-site muted small">📍 ${esc(site.name)}${site.address ? ` · ${esc(site.address)}` : ''}${site.lat != null ? ` <a class="need-route" target="_blank" rel="noopener" href="${esc(routeUrl(site, ctx.prefs?.().nav ?? null))}">Route ›</a>` : ''}</p>` : ''}
         ${mates.length ? `<p class="muted small">👷 Samen met ${esc(mates.join(', '))}</p>` : ''}
         ${notes.map((x) => `<p class="muted small">${esc(x)}</p>`).join('')}
-        ${has ? needHtml(need, { checkable: !!ctx.checks }) : '<b class="small">🧰 Mee te nemen</b>'}
-        <form class="need-add" data-p="${esc(id)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Toevoegen" aria-label="Mee te nemen toevoegen, bv. 2 st kabelgoot" autocomplete="off" enterkeyhint="next"></label></form>`;
-      // vandaag tot 10:00 open (materiaal inladen), daarna dicht; latere dagen open, voorbije dicht
-      const t = today();
-      const open = date > t || (date === t && new Date().getHours() < 10);
-      return `<section class="card day-need fold-card" style="--h:${hue(id)}">${fold(`need-${date}-${id}`, title, body,
-        { open, extra: `<span data-need-sum="${esc(id)}">${n ? `${n} mee te nemen` : ''}</span>` })}</section>`;
+        ${fold(`dneed-${date}-${id}`, '🧰 Materiaal nodig', `${has ? needHtml(need, { checkable: !!ctx.checks }) : ''}
+          <form class="need-add" data-p="${esc(id)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Toevoegen" aria-label="Mee te nemen toevoegen, bv. 2 st kabelgoot" autocomplete="off" enterkeyhint="next"></label></form>`,
+          { open: needOpen(id), extra: `<span data-need-sum="${esc(id)}">${n ? `${n} mee te nemen` : ''}</span>`, cls: 'pp-sec pp-need-day' })}
+        ${id === LEAVE ? '' : todoSectionHtml(ctx, id, { key: `d-${date}-${id}` })}
+        ${id === LEAVE ? '' : usedSectionHtml(ctx, id, { key: `d-${date}-${id}` })}`;
+      // de kaart zelf staat de hele dag open (dichtklappen kan)
+      return `<section class="card day-need fold-card" style="--h:${hue(id)}" data-need-pid="${esc(id)}">${fold(`need-${date}-${id}`, title, body, { open: true })}</section>`;
     }).join('');
 }
 
@@ -503,13 +512,8 @@ export { parseNeedLine };
 export function addNeedLine(ctx, date, projectId, text) {
   const line = typeof text === 'string' ? parseNeedLine(text) : text;
   if (!line?.description) return false;
-  ctx.store.change(PATHS.planning, { items: [] }, (pl) => {
-    pl.needs ??= [];
-    const id = `${date}|${projectId}`;
-    const cur = pl.needs.find((n) => n.id === id);
-    if (cur) Object.assign(cur, { lines: [...(cur.deleted ? [] : cur.lines ?? []), line], deleted: false, updated: Date.now() });
-    else pl.needs.push({ id, date, projectId, lines: [line], updated: Date.now() });
-  });
+  // materiaal nodig hoort bij het project (staat dan bij elke geplande dag)
+  ctx.store.change(PATHS.planning, { items: [] }, (pl) => addProjectNeed(pl, projectId, [line], date < today() ? date : today()));
   return true;
 }
 
@@ -572,7 +576,7 @@ export function wireNeeds(el, ctx, username, date, redraw) {
 function onNeedSubmit(el, ctx, date, redraw) {
   el.onsubmit = (e) => {
     const f = e.target.closest('form.need-add');
-    if (!f) return;
+    if (!f || f.dataset.pid) return; // formulieren van de projectstukken: zie projecten.js
     e.preventDefault();
     const v = f.elements.t.value;
     if (!addNeedLine(ctx, date, f.dataset.p, v)) return;
@@ -589,6 +593,7 @@ function renderFuture(el, { ctx, username, date }) {
     const cards = needCardsHtml(ctx, master, username, date);
     el.innerHTML = cards || `<section class="card"><p class="muted">Nog niets ingepland op deze dag.</p><a class="btn secondary" href="#agenda/week/${date}">Naar de week</a></section>`;
     ck.show();
+    wireProjectPanel(el, ctx, { redraw: () => { draw(); ck.load(); } });
   };
   el.onchange = (e) => { if (e.target.dataset.ck) ck.change(e.target); };
   el.onclick = null;
@@ -739,7 +744,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       value="${f === 'end' && open ? '' : localTime(s[f])}" ${f === 'end' && open ? 'placeholder="bezig…" readonly' : ''} inputmode="decimal" autocomplete="off" aria-label="${label}" ${dis}></label>`;
     const opts = [...new Set([0, 15, 30, 45, 60, 75, 90, 120, pauseMin])].sort((a, b) => a - b);
     const noProj = work && !s.projectId && workTypeNoProject(master, s.workType);
-    return `<div class="row-card blk ${bad ? 'err' : ''}" data-kind="${s.kind}" data-i="${i}" data-g="${members.join(',')}">
+    return `${readonly ? '' : `<div class="mat-swipe can-swipe row-swipe" data-row="${members.join(',')}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>`}<div class="row-card blk swipe-row ${bad ? 'err' : ''}" data-kind="${s.kind}" data-i="${i}" data-g="${members.join(',')}">
       <div class="rc-head">
         ${readonly || s.kind === 'onbekend' ? `<b class="rc-title">${esc(s.projectId ? projectLabel(master.projects.find((p) => p.id === s.projectId), master) : KINDS[s.kind] ?? s.kind)}</b>`
           : noProj ? `<b class="rc-title">${esc(workTypeName(master, s.workType))} <small class="muted">zonder project</small></b>`
@@ -767,7 +772,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
         </div></details>`}
       ${readonly && s.note ? `<div class="blk-msg muted">${esc(s.note)}</div>` : ''}
       ${bad ? '<div class="blk-msg danger">Stop ligt voor de start.</div>' : ''}
-    </div>`;
+    </div>${readonly ? '' : '</div>'}`;
   }
 
   /** Pauze van een regel instellen: de oude pauze eruit, de nieuwe om 12:00 (of in het midden) */
@@ -863,7 +868,15 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   }
 
   const neededHtml = () => {
-    return needCardsHtml(ctx, master, username, date);
+    // aangekomen op de werf van een project (gsm of badge zag je daar al vandaag)
+    const now = Date.now();
+    const arrived = new Set();
+    for (const s of st.auto ?? []) {
+      if (s.kind !== 'werk' || s.start > now) continue;
+      if (s.projectId) arrived.add(s.projectId);
+      for (const p of master.projects) if (s.siteId && p.site_id === s.siteId) arrived.add(p.id);
+    }
+    return needCardsHtml(ctx, master, username, date, { arrived, located: !!raw?.points?.length });
   };
   /** Afgevinkt materiaal (gedeeld met wie op hetzelfde project staat) in de vakjes zetten */
   const ck = needChecks(el, ctx, username, date, () => { draw(); ck.load(); });
@@ -981,6 +994,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
         </div>
       </section>`;
     showChecks();
+    if (!asAdmin) wireProjectPanel(el, ctx, { redraw: () => draw() });
   }
 
   /**
@@ -1093,7 +1107,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   el.onchange = (e) => {
     const t = e.target;
     if (t.dataset.ck) { ck.change(t); return; }
-    if (t.closest('form.need-add')) return;
+    if (t.closest('form.need-add') || t.closest('.pp-sec')) return;
     if (t.dataset.f === 'daynote') { if (!editingConfirmed) saveDay(ctx, username, date, { note: t.value, ...(st.edited ? {} : { segments: clean(segs) }) }); return; }
     const box = t.closest('.mat') ? null : t.closest('.blk'); // materiaal staat ook in een blok
     if (box) {
@@ -1271,7 +1285,15 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       toast(`${gone.description || 'Materiaal'} gewist`, '', { label: 'Ongedaan maken', fn: () => { material.splice(i, 0, gone); persistMaterial(); draw(); } });
     }
   }
-  if (!readonly) wireSwipe(el, (box) => delMat(Number(box.dataset.m)));
+  /** Urenregel weggeveegd: weg, met ongedaan maken */
+  function delRow(memStr) {
+    const mem = memStr.split(',').map(Number);
+    const before = segs.map((x) => ({ ...x }));
+    segs = segs.filter((_, k) => !mem.includes(k));
+    persistSegments(); draw();
+    toast('Regel gewist', '', { label: 'Ongedaan maken', fn: () => { segs = before; persistSegments(); draw(); } });
+  }
+  if (!readonly) wireSwipe(el, (box) => (box.dataset.row != null ? delRow(box.dataset.row) : delMat(Number(box.dataset.m))));
 
   el.onclick = (e) => {
     const btn = e.target.closest('[data-act]');

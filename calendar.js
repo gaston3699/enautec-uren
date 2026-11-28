@@ -22,7 +22,45 @@ export function hue(id) {
 
 /** Materiaal dat nodig is voor een project op een dag (gedeeld door iedereen op dat project) */
 export const needId = (date, projectId) => `${date}|${projectId}`;
-export const needOf = (planning, date, projectId) => alive(planning?.needs).find((n) => n.id === needId(date, projectId)) ?? null;
+/** Materiaal nodig hoort bij het project (niet bij één dag): zo staat het bij elke geplande dag. Datum '*'. */
+export const PROJECT_NEED = '*';
+/**
+ * Alle regels die voor een project nodig zijn: de lijst van het project, plus (oudere) lijsten per dag
+ * (date = enkel die dag, from = vanaf die dag), zonder dubbels.
+ */
+export function projectNeedLines(planning, projectId, { date = null, from = null } = {}) {
+  const needs = alive(planning?.needs).filter((n) => n.projectId === projectId);
+  const dated = needs.filter((n) => n.date !== PROJECT_NEED && (date ? n.date === date : from ? n.date >= from : false));
+  const out = []; const seen = new Set();
+  for (const n of [...needs.filter((x) => x.date === PROJECT_NEED), ...dated]) {
+    for (const l of n.lines ?? []) {
+      const k = needKey(l.description);
+      if (!l.description || seen.has(k)) continue;
+      seen.add(k); out.push(l);
+    }
+  }
+  return out;
+}
+export const needOf = (planning, date, projectId) => {
+  const lines = projectNeedLines(planning, projectId, { date });
+  return lines.length ? { id: needId(PROJECT_NEED, projectId), date, projectId, lines } : null;
+};
+/** De lijst van een project vervangen; oude lijsten per dag van dat project vervallen (anders komen geschrapte regels terug) */
+export function setProjectNeed(pl, projectId, lines) {
+  pl.needs ??= [];
+  const now = Date.now();
+  for (const n of pl.needs) if (n.projectId === projectId && n.date !== PROJECT_NEED && !n.deleted) Object.assign(n, { deleted: true, updated: now });
+  const id = needId(PROJECT_NEED, projectId);
+  const cur = pl.needs.find((n) => n.id === id);
+  if (cur) Object.assign(cur, { lines, deleted: !lines.length, updated: now });
+  else if (lines.length) pl.needs.push({ id, date: PROJECT_NEED, projectId, lines, updated: now });
+}
+/** Regels toevoegen aan wat het project al nodig heeft (zonder dubbels) */
+export function addProjectNeed(pl, projectId, add, today) {
+  const cur = projectNeedLines(pl, projectId, { from: today });
+  const keys = new Set(cur.map((l) => needKey(l.description)));
+  setProjectNeed(pl, projectId, [...cur, ...add.filter((l) => l.description && !keys.has(needKey(l.description)))]);
+}
 export const needLine = (l) => [l.qty != null && l.qty !== '' ? String(l.qty).replace('.', ',') : '', l.unit, l.description].filter(Boolean).join(' ');
 /** Sleutel van een materiaalregel om af te vinken (zelfde op de server: worker/src/widget.js) */
 export const needKey = (description) => String(description ?? '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 120);

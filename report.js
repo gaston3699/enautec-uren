@@ -340,12 +340,14 @@ export function yearHtml(ctx, username, year) {
  */
 export function agendaPast(ctx, username, dates) {
   START = startDate(ctx, username);
+  const start = START; // per werknemer (de agenda kan meerdere werknemers tonen)
   const t = today();
   const days = savedDays(ctx, username, dates.filter((d) => d < t));
   const work = Object.values(days).reduce((s, d) => s + d.tot.work, 0);
   // zelfde uurbereik voor alle dagen (zoals "De dag in beeld", maar op één lijn per dag)
   const range = hourRange(Object.entries(days).map(([date, d]) => ({ date, segs: d.segs })), dates[0]);
   const cell = (d, mode) => {
+    START = start;
     const s = days[d];
     if (!s) {
       if (isMissing(d, s)) return mode === 'week' ? '<span class="ag-past miss">Geen uren ingegeven</span>' : '<span class="ag-past miss">!</span>';

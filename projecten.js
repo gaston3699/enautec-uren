@@ -1,0 +1,364 @@
+// Projecten (vroeger ToDo): offertes, lopende projecten en stock (bij te bestellen).
+// Een project openklappen toont alles samen: materiaal nodig, ToDo's en (ingeklapt) materiaal gebruikt.
+// Dezelfde stukken staan ook op de projectkaart van Dag (zie day.js → needCardsHtml).
+import { PATHS, EMPTY_MASTER } from './store.js';
+import { esc, uid, alive, projectLabel, toast, initials, fold, wireSwipe } from './ui.js';
+import { fmtDate, localDate, today } from './time.js';
+import { shiftMonth } from './periods.js';
+import { newProjectDialog } from './projects.js';
+import { todoItems, change as changeTodos, titleOf, detailsOf, notesOrder, openDetail, uploadPhotos, loadPhotos, showPhoto, summarize, STOCK, OFFER } from './todo.js';
+import { projectNeedLines, setProjectNeed, addProjectNeed, needLine, needKey } from './calendar.js';
+import { parseNeedLine } from './needs.js';
+
+let tab = 'actueel';      // offerte | actueel | stock
+let query = '';
+let openPid = null;       // project dat openstaat (accordeon)
+
+const when = (ts) => (ts ? fmtDate(localDate(ts), { day: 'numeric', month: 'short' }) : '');
+const nameOf = (m, u) => alive(m.employees).find((e) => e.username === u)?.name ?? u ?? '';
+const labelOf = (m, id) => (id === STOCK ? 'Stock / camionet' : id === OFFER ? '📄 Losse offerte-puntjes'
+  : projectLabel(m.projects.find((p) => p.id === id), m) || 'Onbekend project');
+const isOffer = (p) => p?.stage === 'offerte';
+const isStock = (t) => (t.kind ?? 'taak') === 'tekort';
+const meOf = (ctx) => ctx.me?.()?.username ?? null;
+
+/** Open ToDo's van een project (geen bestellingen) */
+const todosOf = (ctx, pid) => todoItems(ctx).filter((t) => t.projectId === pid && !t.confirmed && !isStock(t));
+
+// ---------- Stukken van een project (ook voor Dag) ----------
+
+/** ✅ ToDo's: rond vinkje, titel, initialen; onderaan een nieuw puntje */
+export function todoSectionHtml(ctx, pid, { key = pid, open = true } = {}) {
+  const m = ctx.master();
+  const list = notesOrder(todosOf(ctx, pid));
+  const n = list.filter((t) => !t.done).length;
+  const body = `${list.length ? `<ul class="todo-list">${list.map((t) => `<li class="todo-item ${t.done ? 'done' : ''}" data-todo="${esc(t.id)}">
+      <input type="checkbox" class="round-check" data-pp="todo-toggle" ${t.done ? 'checked' : ''} aria-label="Afvinken">
+      <button type="button" class="todo-title" data-pp="todo-open">${esc(titleOf(t))}${(t.photos ?? []).length ? ` <span class="todo-badge">📷 ${(t.photos ?? []).length}</span>` : ''}${detailsOf(t) ? ' <span class="todo-badge">📝</span>' : ''}
+        <small class="todo-meta">${t.done ? `✓ ${esc(initials(nameOf(m, t.done_by)))} · te bevestigen` : `${esc(initials(nameOf(m, t.by)))}${t.at ? ` · ${esc(when(t.at))}` : ''}`}</small></button>
+    </li>`).join('')}</ul>` : ''}
+    <form class="todo-add pp-todo-add" data-pid="${esc(pid)}"><span class="round-check ghost" aria-hidden="true"></span><input name="t" maxlength="2000" placeholder="Nieuw puntje" autocomplete="off" aria-label="Puntje toevoegen"></form>`;
+  return fold(`pp-todo-${key}`, '✅ ToDo\'s', body, { open, extra: n ? String(n) : '', cls: 'pp-sec' });
+}
+
+/** 📦 Materiaal gebruikt: alles wat ooit op dit project gebruikt werd (door iedereen), standaard dicht */
+export function usedSectionHtml(ctx, pid, { key = pid } = {}) {
+  const body = `<div class="pp-used-body" data-pid="${esc(pid)}"><p class="muted small">Laden…</p></div>
+    <form class="need-add pp-used-add" data-pid="${esc(pid)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Gebruikt materiaal toevoegen (vandaag)" aria-label="Gebruikt materiaal toevoegen, bv. 10 m kabel" autocomplete="off" enterkeyhint="done"></label>
+      <label class="pp-cam" title="Foto erbij"><input type="file" accept="image/*" multiple hidden>📷</label></form>`;
+  return fold(`pp-used-${key}`, '📦 Materiaal gebruikt', body, { open: false, cls: 'pp-sec pp-used' });
+}
+
+/** 🧰 Materiaal nodig (projectpagina): lijst met foto's, opzij vegen = weg */
+function needSectionHtml(ctx, pid, { key = pid, open = true } = {}) {
+  const lines = projectNeedLines(ctx.planning(), pid, { from: today() });
+  const body = `${lines.map((l) => `<div class="mat-swipe can-swipe pp-need-row" data-key="${esc(needKey(l.description))}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
+      <div class="mat pp-need-line"><span class="pp-need-text">${esc(needLine(l))}</span>
+        ${(l.photos ?? []).map((p) => `<button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('')}
+        <label class="pp-cam" title="Foto erbij"><input type="file" accept="image/*" multiple hidden data-pp="need-photo">📷</label></div></div>`).join('')}
+    <form class="need-add pp-need-add" data-pid="${esc(pid)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Toevoegen, bv. 2 st kabelgoot" aria-label="Materiaal nodig toevoegen" autocomplete="off" enterkeyhint="next"></label></form>`;
+  return fold(`pp-need-${key}`, '🧰 Materiaal nodig', body, { open, extra: lines.length ? String(lines.length) : '', cls: 'pp-sec' });
+}
+
+/** Losse foto's van een offerte of project (niet aan een puntje of materiaal gekoppeld) */
+function photosSectionHtml(ctx, pid) {
+  const p = ctx.master().projects.find((x) => x.id === pid);
+  const list = p?.photos ?? [];
+  return `<div class="pp-photos"><b class="small">📷 Foto's${list.length ? ` (${list.length})` : ''}</b>
+    <div class="photo-grid">${list.map((x) => `<button type="button" class="photo" data-photo="${esc(x.name)}" aria-label="Foto bekijken"></button>`).join('')}</div>
+    <label class="btn secondary small photo-add">📷 Foto's toevoegen<input type="file" accept="image/*" multiple hidden data-pp="proj-photo"></label></div>`;
+}
+
+/** Alles van één project samen (projectpagina) */
+function panelHtml(ctx, pid) {
+  const p = ctx.master().projects.find((x) => x.id === pid);
+  if (pid === OFFER) return todoSectionHtml(ctx, pid, { key: `p-${pid}` });
+  return `${isOffer(p) ? '' : `<p class="pp-billing muted small">${p?.billing === 'offerte' ? '📄 Op offerte' : '🕒 In regie'}</p>`}
+    ${needSectionHtml(ctx, pid, { key: `p-${pid}` })}
+    ${todoSectionHtml(ctx, pid, { key: `p-${pid}` })}
+    ${isOffer(p) ? '' : usedSectionHtml(ctx, pid, { key: `p-${pid}` })}
+    ${photosSectionHtml(ctx, pid)}
+    ${isOffer(p) ? '<button type="button" class="primary pp-accept" data-pp="offer-accept">✓ Offerte aanvaard → naar Actueel</button>' : ''}`;
+}
+
+// ---------- Materiaal gebruikt laden ----------
+const missing = new Set(); // bestanden die (nog) niet bestaan: niet telkens opnieuw vragen
+async function usedOf(ctx, pid) {
+  const m = ctx.master();
+  const emps = alive(m.employees);
+  const months = Array.from({ length: 12 }, (_, i) => shiftMonth(today().slice(0, 7), -i));
+  const paths = emps.flatMap((e) => months.map((mo) => PATHS.reg(mo, e.username)));
+  const need = paths.filter((p) => !ctx.store.has(p) && !missing.has(p));
+  if (need.length) {
+    try { await ctx.store.sync(need); } catch { /* offline: wat er is */ }
+    for (const p of need) if (!ctx.store.has(p)) missing.add(p);
+  }
+  const rows = [];
+  for (const e of emps) {
+    for (const mo of months) {
+      const reg = ctx.store.get(PATHS.reg(mo, e.username), null);
+      for (const [date, d] of Object.entries(reg?.days ?? {})) {
+        for (const mat of d.material ?? []) if (mat.projectId === pid && mat.description) rows.push({ date, who: e.name ?? e.username, ...mat });
+      }
+    }
+  }
+  return rows;
+}
+
+function usedHtml(rows) {
+  if (!rows.length) return '<p class="muted small">Nog niets gebruikt op dit project.</p>';
+  const groups = new Map();
+  for (const r of rows) {
+    const k = `${needKey(r.description)}|${r.unit ?? ''}`;
+    if (!groups.has(k)) groups.set(k, { description: r.description, unit: r.unit ?? '', qty: 0, rows: [] });
+    const g = groups.get(k);
+    g.qty += Number(r.qty) || 0; g.rows.push(r);
+  }
+  return `<div class="pp-used-list">${[...groups.values()].sort((a, b) => a.description.localeCompare(b.description, 'nl')).map((g) => `<details class="pp-used-row">
+      <summary><span>${esc(g.description)}</span><b>${String(Math.round(g.qty * 100) / 100).replace('.', ',')} ${esc(g.unit)}</b></summary>
+      <ul>${g.rows.sort((a, b) => b.date.localeCompare(a.date)).map((r) => `<li>${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))} · ${esc(r.who)} · ${esc(needLine(r))}${(r.photos ?? []).map((p) => ` <button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('')}</li>`).join('')}</ul></details>`).join('')}</div>`;
+}
+
+// ---------- Acties (projectpagina én Dag) ----------
+
+/**
+ * Knoppen en formulieren van de projectstukken. Eén keer per element; redraw tekent opnieuw.
+ */
+export function wireProjectPanel(el, ctx, { redraw }) {
+  if (el._pp) for (const [t, f] of el._pp) el.removeEventListener(t, f, true);
+  const me = meOf(ctx);
+  const m = () => ctx.master();
+  const loadUsed = async (details) => {
+    const body = details.querySelector('.pp-used-body');
+    if (!body || body.dataset.loaded) return;
+    body.dataset.loaded = '1';
+    body.innerHTML = usedHtml(await usedOf(ctx, body.dataset.pid));
+    loadPhotos(ctx, body);
+  };
+  const onSubmit = async (e) => {
+    const f = e.target.closest('form');
+    if (!f || !(f.classList.contains('pp-todo-add') || f.classList.contains('pp-need-add') || f.classList.contains('pp-used-add') || f.classList.contains('pp-stock-add'))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const v = f.elements.t.value.trim();
+    if (!v) return;
+    const pid = f.dataset.pid;
+    if (f.classList.contains('pp-todo-add')) {
+      const title = summarize(v);
+      changeTodos(ctx, (doc) => doc.items.push({ id: uid(), projectId: pid, title, details: title === v ? '' : v, photos: [], by: me, at: Date.now(), done: false, confirmed: false, updated: Date.now() }));
+    } else if (f.classList.contains('pp-need-add')) {
+      const line = parseNeedLine(v);
+      ctx.store.change(PATHS.planning, { items: [] }, (pl) => addProjectNeed(pl, pid, [line], today()));
+    } else if (f.classList.contains('pp-stock-add')) {
+      const title = summarize(v);
+      changeTodos(ctx, (doc) => doc.items.push({ id: uid(), projectId: STOCK, kind: 'tekort', title, details: title === v ? '' : v, photos: [], by: me, at: Date.now(), done: false, confirmed: false, updated: Date.now() }));
+    } else {
+      // gebruikt materiaal: vandaag, op naam van wie het toevoegt (met eventuele foto's)
+      const line = parseNeedLine(v);
+      const files = [...(f.querySelector('input[type=file]')?.files ?? [])];
+      let photos = [];
+      if (files.length) { toast('Foto\'s opslaan…'); try { photos = await uploadPhotos(ctx, files, me, 'mat'); } catch (err) { toast(err.message, 'err'); } }
+      const d = today(); const mo = d.slice(0, 7);
+      ctx.store.change(PATHS.reg(mo, me), { username: me, month: mo, days: {} }, (reg) => {
+        const day = reg.days[d] ?? { segments: [], material: [] };
+        day.material = [...(day.material ?? []), { id: uid(), description: line.description, qty: line.qty ?? 1, unit: line.unit ?? '', projectId: pid, articleId: null, ...(photos.length ? { photos } : {}) }];
+        reg.days[d] = { ...day, updated: Date.now() };
+      });
+      toast('Toegevoegd aan je materiaal van vandaag', 'ok');
+    }
+    const key = f.className; const p = f.dataset.pid;
+    redraw();
+    el.querySelector(`form[class="${CSS.escape(key)}"][data-pid="${CSS.escape(p ?? '')}"] input[name=t]`)?.focus();
+  };
+  const onClick = (e) => {
+    const ph = e.target.closest('[data-photo]');
+    if (ph && el.contains(ph) && ph.closest('.pp-sec, .pp-photos, .pp-stock')) {
+      e.preventDefault();
+      const all = [...ph.closest('.pp-sec, .pp-photos, .pp-stock').querySelectorAll('[data-photo]')].filter((x) => x.dataset.url);
+      if (ph.dataset.url) showPhoto(all.map((x) => x.dataset.url), all.indexOf(ph));
+      return;
+    }
+    const a = e.target.closest('[data-pp]')?.dataset.pp;
+    if (a === 'todo-open') {
+      e.preventDefault();
+      const id = e.target.closest('[data-todo]').dataset.todo;
+      return openDetail(ctx, id, { me, name: (u) => nameOf(m(), u), label: (pid) => labelOf(m(), pid), asAdmin: false, onSaved: redraw, projectOptions: null });
+    }
+    if (a === 'offer-accept') {
+      const pid = e.target.closest('[data-project]')?.dataset.project;
+      if (!pid || !confirm('Offerte aanvaard? Ze komt bij Actueel als project op offerte, met alle puntjes, materiaal en foto\'s.')) return;
+      ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { const p = mm.projects.find((x) => x.id === pid); if (p) { delete p.stage; Object.assign(p, { billing: 'offerte', updated: Date.now() }); } });
+      tab = 'actueel'; openPid = pid;
+      toast('Offerte aanvaard: nu bij Actueel', 'ok');
+      return redraw();
+    }
+    if (a === 'stock-back') {
+      const id = e.target.closest('[data-todo]').dataset.todo;
+      changeTodos(ctx, (doc) => { const t = doc.items.find((x) => x.id === id); if (t) Object.assign(t, { ordered_at: null, ordered_by: null, delivered_at: null, updated: Date.now() }); });
+      toast('Terug bij "Te bestellen"', 'ok');
+      return redraw();
+    }
+  };
+  const onChange = async (e) => {
+    const t = e.target;
+    const a = t.dataset.pp;
+    if (a === 'todo-toggle') {
+      const id = t.closest('[data-todo]').dataset.todo;
+      const on = t.checked;
+      changeTodos(ctx, (doc) => { const x = doc.items.find((i) => i.id === id); if (x) Object.assign(x, on ? { done: true, done_by: me, done_at: Date.now() } : { done: false, done_by: null, done_at: null }, { updated: Date.now() }); });
+      if (on) toast('Afgevinkt: de beheerder bevestigt nog', 'ok');
+      setTimeout(redraw, on ? 600 : 0);
+      return;
+    }
+    if (a === 'stock-ordered' || a === 'stock-in') {
+      const id = t.closest('[data-todo]').dataset.todo;
+      const on = t.checked;
+      changeTodos(ctx, (doc) => {
+        const x = doc.items.find((i) => i.id === id);
+        if (!x) return;
+        if (a === 'stock-ordered') Object.assign(x, on ? { ordered_at: Date.now(), ordered_by: me } : { ordered_at: null, ordered_by: null });
+        else Object.assign(x, on ? { delivered_at: Date.now(), delivered_by: me } : { delivered_at: null, delivered_by: null });
+        x.updated = Date.now();
+      });
+      toast(a === 'stock-ordered' ? (on ? 'Besteld: staat morgen bij "Besteld"' : 'Terug te bestellen') : (on ? 'Binnen: verdwijnt morgen uit de lijst' : 'Nog niet binnen'), 'ok');
+      return redraw();
+    }
+    if (t.type !== 'file' || !t.files?.length) return;
+    const files = [...t.files];
+    try {
+      if (a === 'need-photo') {
+        const pid = t.closest('[data-project], [data-need-pid]')?.dataset.project ?? t.closest('[data-need-pid]')?.dataset.needPid;
+        const k = t.closest('[data-key]').dataset.key;
+        toast('Foto\'s opslaan…');
+        const names = await uploadPhotos(ctx, files, me, 'nodig');
+        ctx.store.change(PATHS.planning, { items: [] }, (pl) => {
+          const lines = projectNeedLines(pl, pid, { from: today() }).map((l) => (needKey(l.description) === k ? { ...l, photos: [...(l.photos ?? []), ...names] } : l));
+          setProjectNeed(pl, pid, lines);
+        });
+        toast(`${names.length} foto${names.length === 1 ? '' : '\'s'} toegevoegd`, 'ok');
+        return redraw();
+      }
+      if (a === 'proj-photo') {
+        const pid = t.closest('[data-project]')?.dataset.project;
+        toast('Foto\'s opslaan…');
+        const names = await uploadPhotos(ctx, files, me, 'project');
+        ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { const p = mm.projects.find((x) => x.id === pid); if (p) { p.photos = [...(p.photos ?? []), ...names]; p.updated = Date.now(); } });
+        toast(`${names.length} foto${names.length === 1 ? '' : '\'s'} toegevoegd`, 'ok');
+        return redraw();
+      }
+    } catch (err) { toast(err.message, 'err'); }
+  };
+  const onToggle = (e) => { if (e.target.matches?.('details.pp-used') && e.target.open) loadUsed(e.target); };
+  el._pp = [['submit', onSubmit], ['click', onClick], ['change', onChange], ['toggle', onToggle]];
+  for (const [t, f] of el._pp) el.addEventListener(t, f, true);
+  // al open (bv. na hertekenen): meteen laden
+  el.querySelectorAll('details.pp-used[open]').forEach(loadUsed);
+  loadPhotos(ctx, el);
+}
+
+/**
+ * Stock: wat nog besteld moet worden en wat besteld is. Afgevinkt als besteld komt pas de dag erna bij
+ * "Besteld"; afgevinkt als binnen verdwijnt pas de dag erna. Geleverd materiaal is daarna niet meer te zien.
+ */
+export function stockLists(items, t0, dayOf = (ts) => (ts ? localDate(ts) : null)) {
+  const stock = items.filter((t) => !t.deleted && isStock(t));
+  return {
+    toOrder: stock.filter((t) => !t.ordered_at || dayOf(t.ordered_at) >= t0),
+    ordered: stock.filter((t) => t.ordered_at && dayOf(t.ordered_at) < t0 && (!t.delivered_at || dayOf(t.delivered_at) >= t0)),
+  };
+}
+
+// ---------- Het tabblad Projecten ----------
+
+export function renderProjects(el, { ctx }) {
+  const m = ctx.master();
+  const t0 = today();
+  const items = todoItems(ctx);
+  const planning = ctx.planning();
+  const projects = alive(m.projects).filter((p) => p.active !== false);
+  const plannedFrom = new Set(alive(planning.items).filter((x) => x.date >= t0).map((x) => x.projectId));
+  const recent = Date.now() - 30 * 86400000;
+
+  let body = '';
+  if (tab === 'stock') {
+    const { toOrder, ordered } = stockLists(items, t0);
+    const row = (t, act, on) => `<li class="todo-item ${on ? 'done' : ''}" data-todo="${esc(t.id)}">
+        <input type="checkbox" class="round-check" data-pp="${act}" ${on ? 'checked' : ''} aria-label="${act === 'stock-ordered' ? 'Besteld' : 'Binnen'}">
+        <button type="button" class="todo-title" data-pp="todo-open">${esc(titleOf(t))}${(t.photos ?? []).length ? ` <span class="todo-badge">📷 ${(t.photos ?? []).length}</span>` : ''}
+          <small class="todo-meta">${t.projectId && t.projectId !== STOCK ? `${esc(labelOf(m, t.projectId))} · ` : ''}${esc(initials(nameOf(m, t.by)))}${t.at ? ` · ${esc(when(t.at))}` : ''}${t.ordered_at ? ` · besteld ${esc(when(t.ordered_at))}` : ''}</small></button>
+        ${act === 'stock-in' ? '<button type="button" class="link small" data-pp="stock-back">↺ Terug</button>' : ''}
+      </li>`;
+    body = `<section class="card pp-stock"><h2 class="pp-h">Te bestellen</h2>
+        <ul class="todo-list">${toOrder.sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).map((t) => row(t, 'stock-ordered', !!t.ordered_at)).join('')}</ul>
+        <form class="need-add pp-stock-add"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" id="stockAdd" placeholder="Toevoegen, bv. 10 st wago 3-polig" aria-label="Bij te bestellen" autocomplete="off" enterkeyhint="next"></label></form>
+        ${toOrder.length ? '<p class="muted small">Vink af als het besteld is: het staat dan vanaf morgen bij "Besteld".</p>' : ''}</section>
+      <section class="card pp-stock"><h2 class="pp-h">Besteld</h2>
+        ${ordered.length ? `<ul class="todo-list">${ordered.map((t) => row(t, 'stock-in', !!t.delivered_at)).join('')}</ul><p class="muted small">Vink af als het binnen is: het verdwijnt dan morgen uit de lijst.</p>` : '<p class="muted small">Niets besteld.</p>'}</section>`;
+  } else {
+    const offer = tab === 'offerte';
+    const list = projects.filter((p) => (offer ? isOffer(p) : !isOffer(p)));
+    // zonder zoeken: enkel projecten waar iets te doen is (puntjes, materiaal, ingepland) of die nieuw zijn
+    const relevant = (p) => offer || p.id === openPid || items.some((t) => t.projectId === p.id && !t.confirmed && !isStock(t))
+      || projectNeedLines(planning, p.id, { from: t0 }).length || plannedFrom.has(p.id) || (p.created_at ?? 0) > recent;
+    const rows = list.map((p) => ({ id: p.id, label: labelOf(m, p.id), rel: relevant(p) }));
+    if (offer && items.some((t) => t.projectId === OFFER && !t.confirmed)) rows.push({ id: OFFER, label: labelOf(m, OFFER), rel: true });
+    rows.sort((a, b) => a.label.localeCompare(b.label, 'nl'));
+    body = rows.length ? `<div class="todo-groups">${rows.map((r) => {
+      const isOpen = r.id === openPid;
+      const nt = todosOf(ctx, r.id).filter((t) => !t.done).length;
+      const nn = projectNeedLines(planning, r.id, { from: t0 }).length;
+      return `<section class="todo-project ${isOpen ? 'open' : ''}" data-project="${esc(r.id)}" data-label="${esc(r.label.toLowerCase())}" data-rel="${r.rel ? 1 : 0}">
+        <button type="button" class="todo-head-btn" data-act="fold" aria-expanded="${isOpen}">
+          <span class="todo-pname">${esc(r.label)}</span>${nn ? `<span class="todo-count" title="Materiaal nodig">🧰 ${nn}</span>` : ''}${nt ? `<span class="todo-count" title="Open puntjes">${nt}</span>` : ''}<span class="chev" aria-hidden="true">›</span></button>
+        ${isOpen ? `<div class="pp-panel">${panelHtml(ctx, r.id)}</div>` : ''}
+      </section>`;
+    }).join('')}</div><p class="muted small center" id="ppNoMatch" hidden>Geen project gevonden.</p>`
+      : `<section class="card"><p class="muted">${offer ? 'Nog geen offertes. Tik op + om er een te maken.' : 'Nog geen projecten.'}</p></section>`;
+  }
+
+  el.innerHTML = `<nav class="subtabs pp-tabs" aria-label="Soort">${[['offerte', '📄 Offerte'], ['actueel', '🏗️ Actueel'], ['stock', '🛒 Stock']].map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
+    <div class="pp-search">${tab === 'stock' ? '<span class="pp-search-fill"></span>' : `<input type="search" id="ppSearch" class="todo-search" placeholder="🔍 Zoek ${tab === 'offerte' ? 'een offerte' : 'een project'}…" value="${esc(query)}" autocomplete="off" aria-label="Zoeken">`}
+      <button type="button" class="fab-add" id="ppNew" aria-label="${tab === 'offerte' ? 'Nieuwe offerte' : tab === 'stock' ? 'Bij te bestellen toevoegen' : 'Nieuw project'}">+</button></div>
+    ${body}`;
+
+  const redraw = () => renderProjects(el, { ctx });
+  // zoeken: zonder zoekterm enkel de relevante projecten, met zoekterm alles wat past
+  const filter = () => {
+    const q = query.trim().toLowerCase();
+    let shown = 0;
+    el.querySelectorAll('.todo-project').forEach((s) => { const hit = q ? s.dataset.label.includes(q) : s.dataset.rel === '1'; s.hidden = !hit; shown += hit; });
+    const nm = el.querySelector('#ppNoMatch');
+    if (nm) nm.hidden = shown > 0;
+  };
+  filter();
+  const search = el.querySelector('#ppSearch');
+  if (search) search.oninput = () => { query = search.value; filter(); };
+
+  el.querySelector('#ppNew').onclick = async () => {
+    if (tab === 'stock') { el.querySelector('#stockAdd')?.focus(); return; }
+    const p = await newProjectDialog(ctx, { offer: tab === 'offerte' });
+    if (!p) return;
+    openPid = p.id; query = '';
+    toast(tab === 'offerte' ? `Offerte "${p.name}" aangemaakt` : `Project "${p.name}" aangemaakt`, 'ok');
+    redraw();
+  };
+  el.onclick = (e) => {
+    const tb = e.target.closest('[data-tab]');
+    if (tb) { e.preventDefault(); tab = tb.dataset.tab; openPid = null; return redraw(); }
+    if (e.target.closest('[data-act=fold]')) {
+      const pid = e.target.closest('.todo-project').dataset.project;
+      openPid = openPid === pid ? null : pid;
+      redraw();
+      el.querySelector(`.todo-project[data-project="${CSS.escape(pid)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  };
+  wireProjectPanel(el, ctx, { redraw });
+  // materiaal nodig: opzij vegen = weg uit de lijst van het project
+  wireSwipe(el, (box) => {
+    const pid = box.closest('[data-project]')?.dataset.project;
+    const k = box.dataset.key;
+    if (!pid || !k) return;
+    ctx.store.change(PATHS.planning, { items: [] }, (pl) => setProjectNeed(pl, pid, projectNeedLines(pl, pid, { from: today() }).filter((l) => needKey(l.description) !== k)));
+    redraw();
+  });
+}

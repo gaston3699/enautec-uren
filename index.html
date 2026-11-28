@@ -588,6 +588,41 @@ main:has(.plan-admin) { max-width: 1400px; }
 /* Agenda maand: kleine dagbalk onder het totaal */
 .ag-mini { display: block; margin-top: 3px; align-self: stretch; width: 100%; }
 .ag-mini .track { height: 7px; border-radius: 3px; border: 0; }
+/* Projecten: tabbladen, zoekbalk met plusje, en de stukken van een project */
+.pp-tabs { margin-top: 6px; }
+.pp-search { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; }
+.pp-search .todo-search { margin: 0; flex: 1; }
+.pp-search-fill { flex: 1; }
+.pp-search .fab-add { flex: none; }
+.pp-panel { padding: 0 16px 14px; }
+.pp-billing { margin: 0 0 4px; }
+.pp-sec { border: 0; background: none; margin: 4px 0; padding: 0; }
+.pp-sec > summary { padding: 8px 0; }
+.pp-sec .fold-title { font-size: 15px; }
+.pp-sec .cal-need > b { display: none; }
+.card .pp-sec .todo-item, .card.pp-stock .todo-item { grid-template-columns: 26px 1fr auto; gap: 0 12px; padding: 7px 0; }
+.pp-sec .todo-title, .pp-stock .todo-title { text-align: left; justify-self: stretch; }
+.pp-need-line { grid-template-columns: 1fr auto auto; gap: 6px; padding: 8px 0; }
+.pp-need-text { font-size: 15px; }
+.photo.mini { width: 30px; height: 30px; border-radius: 6px; display: inline-block; vertical-align: middle; }
+.pp-cam { cursor: pointer; font-size: 18px; opacity: .7; padding: 0 4px; margin: 0; }
+.pp-used-add { display: flex; align-items: center; }
+.pp-used-add label:first-child { flex: 1; }
+.pp-used-list { margin: 2px 0 6px; }
+.pp-used-row { border-bottom: .5px solid var(--line); }
+.pp-used-row > summary { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; list-style: none; cursor: pointer; font-weight: 400; }
+.pp-used-row > summary b { white-space: nowrap; }
+.pp-used-row > summary::-webkit-details-marker { display: none; }
+.pp-used-row ul { margin: 0 0 8px; padding-left: 14px; color: var(--muted); font-size: 13px; }
+.pp-photos { margin: 10px 0; }
+.pp-accept { width: 100%; margin-top: 10px; }
+.pp-stock .pp-h { margin-bottom: 4px; }
+.pp-stock .todo-item { grid-template-columns: 26px 1fr auto; }
+/* Agenda: naam bij de uren van collega's */
+.ag-who { display: block; font-size: 11px; font-weight: 700; color: var(--muted); margin-top: 4px; }
+/* urenregel opzij vegen */
+.row-swipe { border-bottom: 0; border-radius: 14px; margin-bottom: 12px; }
+.row-swipe > .row-card { margin-bottom: 0; }
 /* pop-up pauze bij bevestigen */
 .pause-dialog .pz-head, .pause-dialog .pz-row { display: grid; grid-template-columns: 1fr 1fr 32px; gap: 8px; align-items: center; }
 .pause-dialog .pz-row { margin: 6px 0; }
@@ -1072,11 +1107,11 @@ div.ios-row { cursor: default; }
 .cmp-table tr.changed td:first-child { color: var(--fg); font-weight: 600; }
 /* uitklapblokken (standaard dicht) */
 /* elke andere uitklapper ook in iOS-stijl: afgerond blok, titel links, › rechts (draait bij openen) */
-details:not(.fold):not(.person-pick) { background: var(--surface); border: .5px solid var(--line); border-radius: 12px; padding: 0 14px; margin: 10px 0; }
-details:not(.fold):not(.person-pick) > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 46px; margin: 0; cursor: pointer; user-select: none; font-weight: 600; font-size: 16px; }
-details:not(.fold):not(.person-pick) > summary::-webkit-details-marker { display: none; }
-details:not(.fold):not(.person-pick) > summary::after { content: '›'; color: var(--muted); font-size: 22px; font-weight: 400; line-height: 1; transition: transform .2s; flex: none; }
-details:not(.fold):not(.person-pick)[open] > summary::after { transform: rotate(90deg); }
+details:not(.fold):not(.person-pick):not(.pp-used-row) { background: var(--surface); border: .5px solid var(--line); border-radius: 12px; padding: 0 14px; margin: 10px 0; }
+details:not(.fold):not(.person-pick):not(.pp-used-row) > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 46px; margin: 0; cursor: pointer; user-select: none; font-weight: 600; font-size: 16px; }
+details:not(.fold):not(.person-pick):not(.pp-used-row) > summary::-webkit-details-marker { display: none; }
+details:not(.fold):not(.person-pick):not(.pp-used-row) > summary::after { content: '›'; color: var(--muted); font-size: 22px; font-weight: 400; line-height: 1; transition: transform .2s; flex: none; }
+details:not(.fold):not(.person-pick):not(.pp-used-row)[open] > summary::after { transform: rotate(90deg); }
 details:not(.fold):not(.person-pick)[open] { padding-bottom: 12px; }
 .row-card details.blk-more-wrap { background: var(--surface); margin: 0; }
 .row-card details.blk-more-wrap > summary { font-size: 15px; color: var(--muted); min-height: 40px; }
