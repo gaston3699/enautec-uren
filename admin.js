@@ -138,6 +138,8 @@ function fieldInput(f, row, m) {
   return `<input name="${f.k}" ${f.type === 'number' ? 'type="number" step="any"' : f.type === 'date' ? 'type="date"' : ''} value="${esc(v ?? f.def ?? '')}" ${f.req ? 'required' : ''} placeholder="${esc(f.help ?? '')}">`;
 }
 
+const PLAN_ONLY = 'enautec.planOnly'; // aangevinkte agenda's in het beheer (per toestel)
+
 export class Admin {
   constructor(ctx) {
     this.ctx = ctx;
@@ -159,14 +161,15 @@ export class Admin {
   /** Groep (balk onderaan) van een tabblad: agenda, projecten, facturatie of instellingen */
   groupOf(tab) {
     if (['overzicht', 'planning'].includes(tab)) return 'agenda';
-    if (tab === 'todo') return 'projecten';
+    if (tab === 'todo' || tab === 'nieuw') return 'projecten';
     if (tab === 'export') return 'facturatie';
     return 'instellingen';
   }
 
   /** Rode bolletjes: wat nog bevestigd moet worden per groep */
   counts() {
-    return { projecten: todoToConfirm(this.ctx), instellingen: this.pendingCount() };
+    // nieuwe klanten en projecten staan nu bij Projecten (niet meer bij Instellingen)
+    return { projecten: todoToConfirm(this.ctx) + this.pendingCount(), instellingen: 0 };
   }
 
   render(el, tab = 'planning') {
@@ -179,6 +182,7 @@ export class Admin {
     // een lijst uit Instellingen: terugknop linksboven
     const sub = this.groupOf(tab) === 'instellingen' && tab !== 'instellingen';
     el.innerHTML = `${sub ? `<a class="ios-back" href="#beheer/instellingen"><span aria-hidden="true">‹</span> Instellingen</a><h1 class="page-title">${esc(titles[tab] ?? '')}</h1>`
+      : tab === 'nieuw' ? `<a class="ios-back" href="#beheer/todo"><span aria-hidden="true">‹</span> Projecten</a><h1 class="page-title">${titles[tab]}</h1>`
       : titles[tab] && tab === 'export' ? `<h1 class="page-title">${titles[tab]}</h1>` : ''}<div id="adminView"></div>`;
     const view = el.querySelector('#adminView');
     const fn = {
@@ -872,6 +876,7 @@ export class Admin {
         <button class="icon" data-act="prev" aria-label="Vorige dag">‹</button>
         <div><b>${esc(fmtDate(date))}</b><input type="date" id="ovDate" value="${date}"></div>
         <button class="icon" data-act="next" aria-label="Volgende dag">›</button></div></section>
+      <div id="ovOwn"></div>
       <section class="card fold-card" id="ovTable"><p class="muted">Laden…</p></section>
       <div id="ovDay"></div><div id="ovBadges"></div>`;
     // naar week of maand van deze dag
@@ -880,6 +885,8 @@ export class Admin {
     view.querySelector('[data-act=next]').onclick = () => { this.date = shiftDate(date, 1); this.openEmp = null; this.overview(view); };
     view.querySelector('#ovDate').onchange = (e) => { if (isDate(e.target.value)) { this.date = e.target.value; this.openEmp = null; this.overview(view); } };
     this.ovView = view;
+    // bovenaan de eigen dag, zoals bij de werknemer; de beheerdelen staan eronder
+    this.ctx.ownDay?.(view.querySelector('#ovOwn'), date);
     // eerst meteen tonen wat al op dit toestel staat, daarna de nieuwste versies ophalen
     await this.refreshOverview(view, { pull: false });
     await this.refreshOverview(view, { pull: true });
@@ -978,7 +985,13 @@ export class Admin {
     this.planView ??= 'week';
     this.planSel ??= new Set();
     const sel = this.planSel;
-    this.planOnly ??= null; // null = iedereen
+    // null = iedereen; de laatste keuze blijft bewaard op dit toestel (ook na het sluiten van de app)
+    if (this.planOnly === undefined) {
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem(PLAN_ONLY) ?? 'null'); } catch { /* geblokkeerd */ }
+      const list = Array.isArray(saved) ? saved.filter((u) => emps.some((e) => e.username === u)) : [];
+      this.planOnly = list.length && list.length < emps.length ? new Set(list) : null;
+    }
     view.innerHTML = `<h1 class="page-title">Agenda</h1><div class="plan-admin">
       <div>${personPickHtml({ id: 'plWho', label: "Agenda's", empty: 'Niemand',
         people: emps.map((e) => ({ value: e.username, label: e.name })),
@@ -1257,6 +1270,7 @@ export class Admin {
     view.querySelector('#plWho').onchange = () => {
       const on = [...view.querySelectorAll('#plWho input:checked')].map((x) => x.value);
       this.planOnly = on.length === emps.length ? null : new Set(on);
+      try { this.planOnly ? localStorage.setItem(PLAN_ONLY, JSON.stringify([...this.planOnly])) : localStorage.removeItem(PLAN_ONLY); } catch { /* geblokkeerd */ }
       this.pastCell = null;
       drawCal();
       refreshPast();
@@ -1511,10 +1525,11 @@ export class Admin {
     const page = this.setPage ?? '';
     const host = (() => { try { return new URL(this.ctx.serverUrl()).host; } catch { return 'niet ingesteld'; } })();
     if (!page) {
-      const n = this.pendingCount();
       const cnt = (list) => String(alive(list).length);
+      // bovenaan de eigen instellingen (zoals bij de werknemer), daaronder het beheer
+      const own = this.ctx.hasOwn?.();
       view.innerHTML = `<h1 class="page-title">Instellingen</h1>
-        ${n ? iosGroup([iosRow({ icon: '!', color: '#ff3b30', label: 'Te bevestigen', value: `<i class="nav-badge inline">${n}</i>`, href: '#beheer/nieuw', sub: 'nieuwe klanten en projecten' })]) : ''}
+        ${own ? '<div id="ownSettings"></div><h2 class="section-title">Beheer</h2>' : ''}
         ${iosGroup([
           iosRow({ icon: '👤', color: '#007aff', label: 'Klanten', value: cnt(m.customers), href: '#beheer/customers' }),
           iosRow({ icon: '🏗', color: '#ff9500', label: 'Projecten', value: cnt(m.projects), href: '#beheer/projects' }),
@@ -1540,6 +1555,7 @@ export class Admin {
           iosRow({ icon: '🏷', color: '#5856d6', label: 'Loxone', act: 'page:loxone' }),
         ], { header: 'App' })}`;
       view.querySelectorAll('[data-act^="page:"]').forEach((b) => b.onclick = () => { this.setPage = b.dataset.act.slice(5); this.settings(view); });
+      this.ctx.ownSettings?.(view.querySelector('#ownSettings'));
       return;
     }
     const titles = { google: 'Google Drive', onedrive: 'OneDrive', server: 'Verzamelserver', rules: 'Regels', pin: 'Beheer-pincode', loxone: 'Loxone' };

@@ -94,9 +94,9 @@ function panelHtml(ctx, pid) {
 
 // ---------- Materiaal gebruikt laden ----------
 const missing = new Set(); // bestanden die (nog) niet bestaan: niet telkens opnieuw vragen
-async function usedOf(ctx, pid) {
-  const m = ctx.master();
-  const emps = alive(m.employees);
+/** Uren van iedereen van de laatste 12 maanden op het toestel halen (wat er al is, wordt niet opnieuw gevraagd) */
+async function loadRegs(ctx) {
+  const emps = alive(ctx.master().employees);
   const months = Array.from({ length: 12 }, (_, i) => shiftMonth(today().slice(0, 7), -i));
   const paths = emps.flatMap((e) => months.map((mo) => PATHS.reg(mo, e.username)));
   const need = paths.filter((p) => !ctx.store.has(p) && !missing.has(p));
@@ -104,6 +104,89 @@ async function usedOf(ctx, pid) {
     try { await ctx.store.sync(need); } catch { /* offline: wat er is */ }
     for (const p of need) if (!ctx.store.has(p)) missing.add(p);
   }
+  return { emps, months };
+}
+
+/** Hangen er uren of gebruikt materiaal aan dit project? (dan mag het niet verwijderd worden) */
+export async function projectUse(ctx, pid) {
+  const { emps, months } = await loadRegs(ctx);
+  let hours = 0; let material = 0;
+  for (const e of emps) {
+    for (const mo of months) {
+      const reg = ctx.store.get(PATHS.reg(mo, e.username), null);
+      for (const d of Object.values(reg?.days ?? {})) {
+        if ((d.segments ?? []).some((x) => x.projectId === pid)) hours++;
+        material += (d.material ?? []).filter((x) => x.projectId === pid).length;
+      }
+    }
+  }
+  return { hours, material };
+}
+
+/**
+ * Project of offerte verwijderen (beheer, opzij vegen). Een project met uren of gebruikt materiaal blijft staan.
+ * Mee weg: de ToDo's, het nodige materiaal en (na vragen) de planning vanaf vandaag. Met ongedaan maken.
+ */
+async function deleteProject(ctx, pid, redraw) {
+  const m = ctx.master();
+  const p = m.projects.find((x) => x.id === pid);
+  if (!p) return redraw();
+  const name = labelOf(m, pid);
+  const offer = isOffer(p);
+  if (!offer) {
+    const use = await projectUse(ctx, pid);
+    if (use.hours || use.material) {
+      redraw();
+      const why = [use.hours ? `uren op ${use.hours} dag${use.hours > 1 ? 'en' : ''}` : '', use.material ? `${use.material} regel${use.material > 1 ? 's' : ''} gebruikt materiaal` : ''].filter(Boolean).join(', ');
+      toast(`"${name}" kan niet verwijderd worden: er is al op gewerkt (${why}).`, 'err');
+      return;
+    }
+  }
+  const t0 = today();
+  const future = alive(ctx.planning().items).filter((it) => it.projectId === pid && it.date >= t0);
+  if (future.length) {
+    const days = [...new Set(future.map((it) => it.date))].sort();
+    const ok = await confirmDialog({ title: 'Nog ingepland', text: `"${name}" staat nog ingepland (${days.length} dag${days.length > 1 ? 'en' : ''}, vanaf ${fmtDate(days[0], { weekday: 'short', day: 'numeric', month: 'short' })}). Uitplannen en verwijderen?`, ok: 'Verwijderen', cancel: 'Annuleren' });
+    if (!ok) return redraw();
+  }
+  const now = Date.now();
+  const todoIds = todoItems(ctx).filter((t) => t.projectId === pid && !t.deleted).map((t) => t.id);
+  const planIds = future.map((it) => it.id);
+  const needs = projectNeedLines(ctx.planning(), pid, { from: t0 });
+  // een nieuwe (nog niet bevestigde) klant die enkel bij dit project hoorde, verdwijnt mee
+  const cust = p.customer_id ? m.customers.find((c) => c.id === p.customer_id) : null;
+  const dropCust = !!cust?.pending && !cust.deleted && !alive(m.projects).some((x) => x.id !== pid && x.customer_id === cust.id);
+  const flagCust = (mm, deleted, t) => {
+    if (!dropCust) return;
+    const c = mm.customers.find((x) => x.id === cust.id);
+    if (c) Object.assign(c, { deleted, updated: t });
+    for (const s of mm.sites ?? []) if (s.from_customer && s.customer_id === cust.id) Object.assign(s, { deleted, updated: t });
+  };
+  ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { const r = mm.projects.find((x) => x.id === pid); if (r) Object.assign(r, { deleted: true, updated: now }); flagCust(mm, true, now); });
+  if (todoIds.length) changeTodos(ctx, (doc) => { for (const t of doc.items) if (todoIds.includes(t.id)) Object.assign(t, { deleted: true, updated: now }); });
+  ctx.store.change(PATHS.planning, { items: [] }, (pl) => {
+    for (const it of pl.items ?? []) if (planIds.includes(it.id)) Object.assign(it, { deleted: true, updated: now });
+    if (needs.length) setProjectNeed(pl, pid, []);
+  });
+  if (openPid === pid) openPid = null;
+  redraw();
+  toast(`${offer ? 'Offerte' : 'Project'} "${name}" verwijderd`, '', {
+    label: 'Ongedaan maken',
+    fn: () => {
+      const t = Date.now();
+      ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { const r = mm.projects.find((x) => x.id === pid); if (r) Object.assign(r, { deleted: false, updated: t }); flagCust(mm, false, t); });
+      if (todoIds.length) changeTodos(ctx, (doc) => { for (const x of doc.items) if (todoIds.includes(x.id)) Object.assign(x, { deleted: false, updated: t }); });
+      ctx.store.change(PATHS.planning, { items: [] }, (pl) => {
+        for (const it of pl.items ?? []) if (planIds.includes(it.id)) Object.assign(it, { deleted: false, updated: t });
+        if (needs.length) setProjectNeed(pl, pid, needs);
+      });
+      redraw();
+    },
+  });
+}
+
+async function usedOf(ctx, pid) {
+  const { emps, months } = await loadRegs(ctx);
   const rows = [];
   for (const e of emps) {
     for (const mo of months) {
@@ -426,16 +509,22 @@ export function renderProjects(el, { ctx, admin = false }) {
       const isOpen = r.id === openPid;
       const nt = todosOf(ctx, r.id).filter((t) => !t.done).length;
       const nn = projectNeedLines(planning, r.id, { from: t0 }).length;
+      const head = `<button type="button" class="todo-head-btn" data-act="fold" aria-expanded="${isOpen}">
+          <span class="todo-pname">${esc(r.label)}</span>${r.conf ? `<i class="nav-badge inline" title="Te bevestigen">${r.conf}</i>` : ''}${r.next ? `<small class="pp-next muted">${esc(fmtDate(r.next, { weekday: 'short', day: 'numeric', month: 'short' }))}</small>` : ''}${nn ? `<span class="todo-count" title="Materiaal nodig">🧰 ${nn}</span>` : ''}${nt ? `<span class="todo-count" title="Open puntjes">${nt}</span>` : ''}<span class="chev" aria-hidden="true">›</span></button>`;
+      // beheer: een project of offerte opzij vegen = verwijderen (niet de losse offerte-puntjes)
+      const canDel = adminMode && r.id !== OFFER;
       return `<section class="todo-project ${isOpen ? 'open' : ''} ${r.conf ? 'pp-confirm' : ''}" data-project="${esc(r.id)}" data-label="${esc(r.label.toLowerCase())}" data-rel="${r.rel ? 1 : 0}">
-        <button type="button" class="todo-head-btn" data-act="fold" aria-expanded="${isOpen}">
-          <span class="todo-pname">${esc(r.label)}</span>${r.conf ? `<i class="nav-badge inline" title="Te bevestigen">${r.conf}</i>` : ''}${r.next ? `<small class="pp-next muted">${esc(fmtDate(r.next, { weekday: 'short', day: 'numeric', month: 'short' }))}</small>` : ''}${nn ? `<span class="todo-count" title="Materiaal nodig">🧰 ${nn}</span>` : ''}${nt ? `<span class="todo-count" title="Open puntjes">${nt}</span>` : ''}<span class="chev" aria-hidden="true">›</span></button>
+        ${canDel ? `<div class="mat-swipe can-swipe pp-proj-swipe" data-del-project="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Verwijderen</span><span>Verwijderen</span></span><div class="swipe-row">${head}</div></div>` : head}
         ${isOpen ? `<div class="pp-panel">${panelHtml(ctx, r.id)}</div>` : ''}
       </section>`;
     }).join('')}</div><p class="muted small center" id="ppNoMatch" hidden>Geen project gevonden.</p>`
       : `<section class="card"><p class="muted">${offer ? 'Nog geen offertes. Tik op + om er een te maken.' : 'Nog geen projecten.'}</p></section>`;
   }
 
-  el.innerHTML = `<nav class="subtabs pp-tabs" aria-label="Soort">${[['offerte', '📄 Offerte'], ['actueel', '🏗️ Actueel'], ['stock', '🛒 Stock']].map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
+  // beheer: nieuwe klanten (en projecten) van werknemers bevestigen of samenvoegen, bovenaan Actueel
+  const newCust = adminMode && tab === 'actueel' ? alive(m.customers).filter((c) => c.pending).length : 0;
+  el.innerHTML = `<nav class="subtabs pp-tabs" aria-label="Soort">${[['actueel', '🏗️ Actueel'], ['offerte', '📄 Offerte'], ['stock', '🛒 Stock']].map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
+    ${newCust ? `<a class="pp-newcust" href="#beheer/nieuw"><span class="todo-pname">Nieuwe klanten te bevestigen</span><i class="nav-badge inline">${newCust}</i><span class="chev" aria-hidden="true">›</span></a>` : ''}
     <div class="pp-search">${tab === 'stock' ? '<span class="pp-search-fill"></span>' : `<input type="search" id="ppSearch" class="todo-search" placeholder="🔍 Zoek ${tab === 'offerte' ? 'een offerte' : 'een project'}…" value="${esc(query)}" autocomplete="off" aria-label="Zoeken">`}
       <button type="button" class="fab-add" id="ppNew" aria-label="${tab === 'offerte' ? 'Nieuwe offerte' : tab === 'stock' ? 'Bij te bestellen toevoegen' : 'Nieuw project'}">+</button></div>
     ${body}`;
@@ -474,6 +563,7 @@ export function renderProjects(el, { ctx, admin = false }) {
   wireProjectPanel(el, ctx, { redraw });
   // materiaal nodig: opzij vegen = weg uit de lijst van het project
   wireSwipe(el, (box) => {
+    if (box.dataset.delProject) return deleteProject(ctx, box.dataset.delProject, redraw);
     if (box.dataset.usedId) return deleteUsed(ctx, box, redraw);
     const pid = box.closest('[data-project]')?.dataset.project;
     const k = box.dataset.key;

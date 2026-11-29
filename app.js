@@ -246,6 +246,25 @@ const ctx = {
     location.assign(url);
   },
   disconnectGoogle: (slot) => serverAdmin(`/api/admin/google/${slot}`, { method: 'DELETE' }),
+  /** Beheer: is de beheerder ook als werknemer aangemeld (eigen uren en instellingen)? */
+  hasOwn: () => !!device()?.session,
+  /** Beheer → Agenda → Dag: bovenaan de eigen dag, zoals bij de werknemer (uren invullen, dag bevestigen) */
+  ownDay: async (el, date) => {
+    const dev = device();
+    if (!el || !dev?.session) return;
+    if (date > today()) { renderDay(el, { ctx, username: dev.username, date, raw: null }); return; }
+    el.innerHTML = '<p class="muted center">Laden…</p>';
+    const regPath = PATHS.reg(date.slice(0, 7), dev.username);
+    const [{ raw, error }] = await Promise.all([fetchRaw(date), store.has(regPath) ? null : store.sync([regPath])]);
+    if (!el.isConnected) return;
+    renderDay(el, { ctx, username: dev.username, date, raw, rawError: error });
+  },
+  /** Beheer → Instellingen: bovenaan de eigen instellingen, zoals bij de werknemer */
+  ownSettings: (el) => {
+    if (!el || !device()?.session) return;
+    el.innerHTML = moreRootHtml('#beheer/mijn');
+    wireMoreRoot(el);
+  },
   /** OneDrive-koppeling (Microsoft 365) op de verzamelserver: status, koppelen, testen, ontkoppelen */
   msStatus: () => serverAdmin('/api/admin/ms/status'),
   connectMs: async () => {
@@ -419,7 +438,7 @@ function route() {
     if (ss?.from && !ss.done && location.hash !== ss.from) lsSet(SETUP, { ...ss, done: true, step: null, only: null, from: null });
     if (needsSetup()) return viewSetup();
   } else if (!dev) return viewWho();
-  if (view === 'beheer') return viewAdmin(rest[0] || 'planning');
+  if (view === 'beheer') return viewAdmin(rest[0] || 'planning', rest[1] ?? '');
   if (view === 'agenda') return viewAgenda(rest);
   // oude adressen (Planning, Overzicht) → Agenda
   if (view === 'planning') return location.replace(rest[0] === 'dag' ? `#dag/${isDate(rest[1]) ? rest[1] : today()}` : `#agenda/${rest[0] === 'maand' ? 'maand' : 'week'}/${isDate(rest[1]) ? rest[1] : today()}${rest[2] ? `/${rest[2]}` : ''}`);
@@ -942,6 +961,13 @@ async function viewAgenda([view = 'week', date, of] = []) {
   if (view === 'dag') return location.replace(`#dag/${date}`);
   if (view === 'jaar') return viewYear(date);
   if (!['week', 'maand'].includes(view)) view = 'week';
+  // zonder keuze in het adres: de agenda's die laatst aangevinkt waren (ook na het sluiten van de app)
+  if (!of) {
+    const saved = prefs().agendaOf;
+    const known = new Set(alive(ctx.master().employees).map((e) => e.username));
+    const list = saved?.user === me ? String(saved.of ?? '').split(',').filter((u) => known.has(u)) : [];
+    if (list.length) of = list.join(',');
+  }
   of = of ? decodeURIComponent(of) : me;
   const here = location.hash;
   const dates = visibleDays(view, date);
@@ -969,6 +995,7 @@ async function viewAgenda([view = 'week', date, of] = []) {
     if (pick.open) return;
     const list = [...pick.querySelectorAll('input:checked')].map((x) => x.value);
     const v = list.length ? list.join(',') : me;
+    setPref('agendaOf', v === me ? null : { user: me, of: v });
     if (v === of) return;
     location.hash = `#agenda/${view}/${date}${v !== me ? `/${encodeURIComponent(v)}` : ''}`;
   });
@@ -1099,23 +1126,68 @@ function sessionsHtml(list, { showUser = false } = {}) {
   </tbody></table></div>`;
 }
 
-async function viewMore(sub = '') {
-  setNav('meer');
+/** Gegevens voor Instellingen van de werknemer (ook bovenaan Instellingen in het beheer) */
+const THEMES = [['', 'Automatisch'], ['light', 'Wit'], ['dark', 'Zwart']];
+function moreInfo() {
   const dev = device();
   const me = lsGet(ME) ?? {};
   const emp = alive(ctx.master().employees).find((e) => e.username === dev.username);
   const acc = driveA?.account;
-  const server = ctx.serverUrl();
-  const ot = me.owntracks;
-  const mobile = isMobile();
+  return {
+    dev, me, emp, acc,
+    server: ctx.serverUrl(),
+    ot: me.owntracks,
+    mobile: isMobile(),
+    name: emp?.name ?? me.name ?? dev.username,
+    themeName: THEMES.find(([v]) => v === (prefs().theme ?? ''))?.[1] ?? 'Automatisch',
+    appUrl: location.origin + location.pathname.replace(/index\.html$/, ''),
+    storeName: TEST ? 'Testmodus' : acc ? STORE_NAME : GOOGLE ? 'Google Drive' : 'Niet aangemeld',
+    navName: (NAV_APPS.find(([v]) => v === (prefs().nav ?? defaultNav())) ?? NAV_APPS[0])[1],
+  };
+}
+
+/** Hoofdlijst van Instellingen (werknemer); base = '#meer' of in het beheer '#beheer/mijn' */
+function moreRootHtml(base) {
+  const { me, name, themeName, navName, mobile, ot, server, appUrl, storeName } = moreInfo();
+  return `
+    <a class="ios-profile" href="${base}/account"><span class="ios-avatar">${esc(initials(name) || '?')}</span>
+      <span class="ios-label"><b>${esc(name)}</b><small>Account, wachtwoord en toestellen${me.isAdmin ? ' · beheerder' : ''}</small></span><span class="ios-chev" aria-hidden="true">›</span></a>
+    ${iosGroup([
+      iosRow({ icon: '🔔', color: '#ff3b30', label: 'Meldingen', href: `${base}/meldingen` }),
+      iosRow({ icon: '☕', color: '#a2845e', label: 'Standaardpauze', value: (me.pauseMin ?? 30) ? fmtHours(me.pauseMin ?? 30) : 'geen', href: `${base}/pauze` }),
+      iosRow({ icon: '◐', color: '#5856d6', label: 'Weergave', value: themeName, href: `${base}/weergave` }),
+      iosRow({ icon: '➤', color: '#34c759', label: 'Navigatie', value: esc(navName), href: `${base}/navigatie` }),
+    ])}
+    ${iosGroup([
+      mobile && ot && server ? iosRow({ icon: '📍', color: '#34c759', label: 'OwnTracks', sub: 'Automatische registratie', href: `${base}/owntracks` }) : '',
+      mobile && isStandalone() ? iosRow({ icon: '🧩', color: '#007aff', label: 'Widget en snelkoppelingen', href: `${base}/widget` }) : '',
+      mobile && !isStandalone() ? iosRow({ icon: '📲', color: '#007aff', label: 'App op je beginscherm', href: `${base}/beginscherm` }) : '',
+    ], { footer: mobile ? '' : 'Je gebruikt een computer. De automatische registratie (OwnTracks) stel je enkel in op je gsm.' })}
+    ${iosGroup([
+      `<li><div class="ios-row app-link"><span class="ios-ico" style="background:#f5c400" aria-hidden="true">🔗</span>
+        <span class="ios-label">Link naar de app<small class="app-url">${esc(appUrl)}</small></span></div></li>`,
+      iosRow({ label: 'Kopieer link', act: 'copylink' }),
+      navigator.share ? iosRow({ label: 'Delen…', sub: 'WhatsApp, Mail, Berichten…', act: 'sharelink' }) : '',
+    ], { header: 'App delen met een collega', footer: 'Stuur deze link naar een nieuwe werknemer. Die opent hem op de gsm, zet de app op het beginscherm en meldt zich aan met de gebruikersnaam en het wachtwoord van de beheerder.' })}
+    ${iosGroup([iosRow({ icon: '☁', color: '#8e8e93', label: 'Opslag', value: esc(storeName), href: `${base}/opslag` })])}`;
+}
+
+/** Knoppen van de hoofdlijst (link kopiëren of delen) */
+function wireMoreRoot(root) {
+  const appUrl = moreInfo().appUrl;
+  const cp = root.querySelector('[data-act=copylink]');
+  if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(appUrl); toast('Link gekopieerd', 'ok'); } catch { prompt('Kopieer deze link:', appUrl); } };
+  const sh = root.querySelector('[data-act=sharelink]');
+  if (sh) sh.onclick = () => navigator.share({ title: 'Enautec Uren', text: 'De app Enautec Uren:', url: appUrl }).catch(() => {});
+}
+
+/** Instellingen van de werknemer; in het beheer (admin) dezelfde pagina's onder #beheer/mijn/… */
+async function viewMore(sub = '', { admin: inAdmin = false } = {}) {
+  setNav(inAdmin ? 'beheer:instellingen' : 'meer');
+  const { dev, me, acc, server, ot, mobile, name, navName } = moreInfo();
+  const base = inAdmin ? '#beheer/mijn' : '#meer';
   // Zoals Instellingen op de iPhone: hoofdlijst met gegroepeerde rijen, tik = subpagina met terugknop
-  const name = emp?.name ?? me.name ?? dev.username;
-  const THEMES = [['', 'Automatisch'], ['light', 'Wit'], ['dark', 'Zwart']];
-  const themeName = THEMES.find(([v]) => v === (prefs().theme ?? ''))?.[1] ?? 'Automatisch';
-  const appUrl = location.origin + location.pathname.replace(/index\.html$/, '');
-  const storeName = TEST ? 'Testmodus' : acc ? STORE_NAME : GOOGLE ? 'Google Drive' : 'Niet aangemeld';
-  const navName = (NAV_APPS.find(([v]) => v === (prefs().nav ?? defaultNav())) ?? NAV_APPS[0])[1];
-  const back = () => iosPageHead(esc({ account: name, pauze: 'Standaardpauze', weergave: 'Weergave', meldingen: 'Meldingen', navigatie: 'Navigatie', owntracks: 'OwnTracks', widget: 'Widget en snelkoppelingen', beginscherm: 'App op je beginscherm', opslag: 'Opslag' }[sub] ?? ''), '#meer', 'Instellingen');
+  const back = () => iosPageHead(esc({ account: name, pauze: 'Standaardpauze', weergave: 'Weergave', meldingen: 'Meldingen', navigatie: 'Navigatie', owntracks: 'OwnTracks', widget: 'Widget en snelkoppelingen', beginscherm: 'App op je beginscherm', opslag: 'Opslag' }[sub] ?? ''), inAdmin ? '#beheer/instellingen' : '#meer', 'Instellingen');
   const pages = {
     account: () => `${back()}
       ${iosGroup([iosRow({ label: 'Gebruikersnaam', value: esc(dev.username) }), me.isAdmin ? iosRow({ label: 'Rol', value: 'Beheerder' }) : ''])}
@@ -1158,28 +1230,9 @@ async function viewMore(sub = '') {
       ${iosGroup([iosRow({ label: TEST ? 'Testmodus' : acc ? STORE_NAME : GOOGLE ? 'Google Drive' : 'Opslag', value: TEST ? 'enkel deze browser' : acc ? esc(acc.username || acc.name) : GOOGLE ? 'via de beheerder' : 'niet aangemeld' }),
         iosRow({ label: 'Nu synchroniseren', act: 'sync' }), TEST ? iosRow({ label: 'Testgegevens wissen', act: 'testreset', danger: true }) : ''])}`,
   };
-  $main.innerHTML = pages[sub] ? pages[sub]() : `
-    <a class="ios-profile" href="#meer/account"><span class="ios-avatar">${esc(initials(name) || '?')}</span>
-      <span class="ios-label"><b>${esc(name)}</b><small>Account, wachtwoord en toestellen${me.isAdmin ? ' · beheerder' : ''}</small></span><span class="ios-chev" aria-hidden="true">›</span></a>
-    ${iosGroup([
-      iosRow({ icon: '🔔', color: '#ff3b30', label: 'Meldingen', href: '#meer/meldingen' }),
-      iosRow({ icon: '☕', color: '#a2845e', label: 'Standaardpauze', value: (me.pauseMin ?? 30) ? fmtHours(me.pauseMin ?? 30) : 'geen', href: '#meer/pauze' }),
-      iosRow({ icon: '◐', color: '#5856d6', label: 'Weergave', value: themeName, href: '#meer/weergave' }),
-      iosRow({ icon: '➤', color: '#34c759', label: 'Navigatie', value: esc(navName), href: '#meer/navigatie' }),
-    ])}
-    ${iosGroup([
-      mobile && ot && server ? iosRow({ icon: '📍', color: '#34c759', label: 'OwnTracks', sub: 'Automatische registratie', href: '#meer/owntracks' }) : '',
-      mobile && isStandalone() ? iosRow({ icon: '🧩', color: '#007aff', label: 'Widget en snelkoppelingen', href: '#meer/widget' }) : '',
-      mobile && !isStandalone() ? iosRow({ icon: '📲', color: '#007aff', label: 'App op je beginscherm', href: '#meer/beginscherm' }) : '',
-    ], { footer: mobile ? '' : 'Je gebruikt een computer. De automatische registratie (OwnTracks) stel je enkel in op je gsm.' })}
-    ${iosGroup([
-      `<li><div class="ios-row app-link"><span class="ios-ico" style="background:#f5c400" aria-hidden="true">🔗</span>
-        <span class="ios-label">Link naar de app<small class="app-url">${esc(appUrl)}</small></span></div></li>`,
-      iosRow({ label: 'Kopieer link', act: 'copylink' }),
-      navigator.share ? iosRow({ label: 'Delen…', sub: 'WhatsApp, Mail, Berichten…', act: 'sharelink' }) : '',
-    ], { header: 'App delen met een collega', footer: 'Stuur deze link naar een nieuwe werknemer. Die opent hem op de gsm, zet de app op het beginscherm en meldt zich aan met de gebruikersnaam en het wachtwoord van de beheerder.' })}
-    ${iosGroup([iosRow({ icon: '☁', color: '#8e8e93', label: 'Opslag', value: esc(storeName), href: '#meer/opslag' })])}
+  $main.innerHTML = pages[sub] ? pages[sub]() : `${moreRootHtml(base)}
     <p class="ios-foot center">Enautec Uren versie ${APP_VERSION} · <a href="privacy.html" target="_blank" rel="noopener">Privacy</a></p>`;
+  wireMoreRoot($main);
 
   $main.querySelectorAll('[data-copy]').forEach((b) => b.onclick = async () => {
     await copyText(b.dataset.copy);
@@ -1194,18 +1247,14 @@ async function viewMore(sub = '') {
   $main.querySelector('[data-act=widget]')?.addEventListener('click', () => startSetup('widget', true));
   $main.querySelector('[data-act=autoot]')?.addEventListener('click', () => startSetup('auto', true));
   $main.querySelector('[data-act=setup]')?.addEventListener('click', () => startSetup('push'));
-  $main.querySelectorAll('[data-pause-pick]').forEach((b) => b.onclick = () => { ctx.setPauseMin(Number(b.dataset.pausePick)); toast('Bewaard', 'ok'); viewMore(sub); });
-  $main.querySelectorAll('[data-theme-pick]').forEach((b) => b.onclick = () => { setPref('theme', b.dataset.themePick || null); viewMore(sub); });
-  $main.querySelectorAll('[data-nav-pick]').forEach((b) => b.onclick = () => { setPref('nav', b.dataset.navPick); toast('Bewaard', 'ok'); viewMore(sub); });
+  $main.querySelectorAll('[data-pause-pick]').forEach((b) => b.onclick = () => { ctx.setPauseMin(Number(b.dataset.pausePick)); toast('Bewaard', 'ok'); viewMore(sub, { admin: inAdmin }); });
+  $main.querySelectorAll('[data-theme-pick]').forEach((b) => b.onclick = () => { setPref('theme', b.dataset.themePick || null); viewMore(sub, { admin: inAdmin }); });
+  $main.querySelectorAll('[data-nav-pick]').forEach((b) => b.onclick = () => { setPref('nav', b.dataset.navPick); toast('Bewaard', 'ok'); viewMore(sub, { admin: inAdmin }); });
   const on = (sel, fn) => { const el = $main.querySelector(sel); if (el) el.onclick = fn; };
   on('[data-act=signout]', () => {
     if (store.dirtyPaths().length && !confirm('Er zijn nog wijzigingen die niet bewaard zijn in de opslag. Toch afmelden?')) return;
     if (confirm('Afmelden op dit toestel? Daarna kan je (of een collega) je opnieuw aanmelden.')) signOut();
   });
-  on('[data-act=copylink]', async () => {
-    try { await navigator.clipboard.writeText(appUrl); toast('Link gekopieerd', 'ok'); } catch { prompt('Kopieer deze link:', appUrl); }
-  });
-  on('[data-act=sharelink]', () => navigator.share({ title: 'Enautec Uren', text: 'De app Enautec Uren:', url: appUrl }).catch(() => {}));
   on('[data-act=sync]', async () => { rawCache.clear(); await syncNow(); toast(store.status === 'ok' ? 'Gesynchroniseerd' : store.lastError || 'Synchroniseren niet gelukt', store.status === 'ok' ? 'ok' : 'err'); });
   $main.querySelector('[data-act=testreset]')?.addEventListener('click', () => {
     if (!confirm('Alle testgegevens in deze browser wissen?')) return;
@@ -1292,7 +1341,7 @@ async function offerPasswordChange() {
 const adminUnlocked = () => (lsGet(ADMIN_OK)?.until ?? 0) > Date.now();
 const unlockAdmin = () => lsSet(ADMIN_OK, { until: Date.now() + 12 * 3600000 });
 
-async function viewAdmin(tab) {
+async function viewAdmin(tab, sub = '') {
   if (!canAdmin()) {
     toast('Je hebt geen beheerrechten op dit toestel.', 'err');
     location.hash = '#dag';
@@ -1324,6 +1373,12 @@ async function viewAdmin(tab) {
       route();
     };
     return;
+  }
+  // eigen instellingen (zoals bij de werknemer), binnen het beheer: #beheer/mijn/<pagina>
+  if (tab === 'mijn') {
+    if (!device()?.session) { location.replace('#beheer/instellingen'); return; }
+    admin.tab = 'instellingen';
+    return viewMore(sub, { admin: true });
   }
   $main.innerHTML = '<div id="adminRoot"></div>';
   admin.render($main.querySelector('#adminRoot'), tab);

@@ -622,6 +622,12 @@ main:has(.plan-admin) { max-width: 1400px; }
 .todo-project.pp-confirm { box-shadow: inset 3px 0 0 var(--red); }
 .todo-project.pp-confirm .todo-pname { color: var(--red); }
 .pp-next { margin-left: auto; white-space: nowrap; font-size: 12px; }
+/* beheer: project of offerte opzij vegen = verwijderen; de kop krijgt de achtergrond van de lijst */
+.pp-proj-swipe { border-bottom: none; }
+.pp-proj-swipe > .swipe-row { background: var(--surface); }
+/* beheer: nieuwe klanten te bevestigen, bovenaan Actueel */
+.pp-newcust { display: flex; align-items: center; gap: 10px; padding: 13px 16px; min-height: 48px; margin-bottom: 12px; background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow), inset 3px 0 0 var(--red); color: var(--red); font-weight: 700; text-decoration: none; }
+.pp-newcust .chev { color: var(--muted); font-size: 22px; line-height: 1; }
 .pp-ok { grid-column: 2 / -1; gap: 8px; margin-top: 4px; }
 .pp-used-row ul:has(.pp-used-line) { padding-left: 0; }
 .pp-used-line { list-style: none; }
