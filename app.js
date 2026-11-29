@@ -3,6 +3,7 @@ import { MS_CLIENT_ID, APP_VERSION, STORAGE, SERVER_URL } from './config.js';
 import * as auth from './auth.js';
 import { OneDrive, TestDrive } from './drive.js';
 import { GoogleDrive } from './gdrive.js';
+import { ServerDrive, TestOfficeDrive } from './msdrive.js';
 import { Store, PATHS, EMPTY_MASTER } from './store.js';
 import { renderDay, emptyReg, rulesFrom, wireNeeds } from './day.js';
 import { Admin } from './admin.js';
@@ -272,6 +273,18 @@ const ctx = {
     location.assign(url);
   },
   testMs: () => serverAdmin('/api/admin/ms/test'),
+  /** OneDrive van het bedrijf (via de server): facturen, offertes, prijzen en tarieven. Demo: in de browser. */
+  officeDrive: () => (TEST ? new TestOfficeDrive() : serverUrl() && adminHeaders() ? new ServerDrive(serverUrl, adminHeaders) : null),
+  msFolders: async () => {
+    if (!TEST) return serverAdmin('/api/admin/ms/folders');
+    try { return { facturen: '', offertes: '', prijzen: '', ...JSON.parse(localStorage.getItem('enautec.testMsFolders') || '{}') }; } catch { return { facturen: '', offertes: '', prijzen: '' }; }
+  },
+  saveMsFolders: async (f) => {
+    if (!TEST) return serverAdmin('/api/admin/ms/folders', { method: 'PUT', body: JSON.stringify(f) });
+    const cur = { ...(await ctx.msFolders()), ...f };
+    localStorage.setItem('enautec.testMsFolders', JSON.stringify(cur));
+    return cur;
+  },
   saveMsConfig: (cfg) => serverAdmin('/api/admin/ms/config', { method: 'PUT', body: JSON.stringify(cfg) }),
   disconnectMs: () => serverAdmin('/api/admin/ms', { method: 'DELETE' }),
   loginBilling: () => {

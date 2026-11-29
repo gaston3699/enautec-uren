@@ -1,0 +1,578 @@
+// Factuurbijlage voor projecten in regie: uren per soort werk, verplaatsing, km en materiaal met prijzen.
+// Concept → nakijken en aanpassen → afronden: PDF-bijlage (met prijzen) en urenlijst (zonder prijzen)
+// naar OneDrive in <map facturen>/<jaar>/Q<kwartaal> volgens de factuurdatum. Enkel voor het beheer.
+import { esc, info, toast, alive, projectLabel } from './ui.js';
+import { today, localTime, fmtDate, isDate, datesBetween, shiftDate } from './time.js';
+import { workTypeName } from './projects.js';
+import { KINDS } from './engine.js';
+import { invoiceFolder } from './msdrive.js';
+import { openBook, salePrice, marginOf, priceKey, round2, parseInput, searchItems } from './prijzen.js';
+import { confirmDialog } from './update.js';
+
+export const WORK_KINDS = new Set(['werk', 'atelier']);
+export const TRAVEL_KINDS = new Set(['verplaatsing', 'woon-werk', 'leverancier']);
+const ATELIER_TYPE = 'elektrisch';
+const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
+const h2 = (min) => round2(min / 60);
+
+// ---------- Berekenen (ook getest) ----------
+/** Bevestigde uren en materiaal van één project in een periode; open dagen met iets van dit project apart */
+export function gatherProject(master, regs, pid, from, to) {
+  const emp = new Map(alive(master.employees).map((e) => [e.username, e.name]));
+  const p = master.projects.find((x) => x.id === pid);
+  const dates = new Set(datesBetween(from, to));
+  const segs = [];
+  const mats = [];
+  const open = [];
+  for (const reg of regs) {
+    for (const [date, d] of Object.entries(reg.days ?? {})) {
+      if (!dates.has(date) || d.status === 'nietgewerkt') continue;
+      const mine = (d.segments ?? []).filter((s) => s.projectId === pid);
+      const mm = (d.material ?? []).filter((x) => x.projectId === pid && !x.own);
+      if (!mine.length && !mm.length) continue;
+      const employee = emp.get(reg.username) ?? reg.username;
+      if (d.status !== 'bevestigd') { open.push({ date, employee }); continue; }
+      for (const s of mine) {
+        if (s.kind === 'pauze') continue;
+        segs.push({ date, employee, start: s.start, end: s.end, kind: s.kind, workType: s.workType ?? p?.work_type ?? null, km: Number(s.km) || 0, note: s.note ?? '' });
+      }
+      for (const x of mm) mats.push({ date, employee, articleId: x.articleId ?? null, description: x.description ?? '', qty: Number(x.qty) || 0, unit: x.unit ?? '' });
+    }
+  }
+  const k = (r) => `${r.date}|${r.employee}|${r.start ?? ''}`;
+  segs.sort((a, b) => k(a).localeCompare(k(b)));
+  open.sort((a, b) => (a.date + a.employee).localeCompare(b.date + b.employee));
+  return { segs, mats, open };
+}
+
+/** Uren per soort werk. Atelier-tarief enkel voor elektrische werken in het atelier. */
+export function hourLines(master, segs, cfg) {
+  const groups = new Map();
+  for (const s of segs) {
+    if (!WORK_KINDS.has(s.kind)) continue;
+    const atelier = s.kind === 'atelier' && s.workType === ATELIER_TYPE && cfg.atelier != null;
+    const key = atelier ? 'atelier' : `type:${s.workType ?? ''}`;
+    const g = groups.get(key) ?? { key, label: atelier ? 'Atelier' : (workTypeName(master, s.workType) || 'Werkuren'), min: 0, rate: atelier ? cfg.atelier : cfg.rates?.[s.workType] ?? null };
+    g.min += Math.round((s.end - s.start) / 60000);
+    groups.set(key, g);
+  }
+  return [...groups.values()].map((g) => ({ key: g.key, label: g.label, qty: h2(g.min), rate: g.rate }));
+}
+
+export function travelLines(segs, cfg) {
+  let min = 0; let km = 0;
+  for (const s of segs) {
+    if (TRAVEL_KINDS.has(s.kind)) min += Math.round((s.end - s.start) / 60000);
+    km += s.km || 0;
+  }
+  return { travel: { qty: h2(min), rate: cfg.travel ?? null }, km: { qty: Math.round(km * 10) / 10, rate: cfg.km ?? null } };
+}
+
+/** Materiaal samentellen per artikel (of per omschrijving + eenheid) */
+export function matGroups(master, mats) {
+  const arts = new Map((master.articles ?? []).map((a) => [a.id, a]));
+  const groups = new Map();
+  for (const m of mats) {
+    const art = arts.get(m.articleId);
+    const desc = (m.description || art?.name || '').trim();
+    const key = art ? `art:${art.id}` : `txt:${norm(desc)}|${norm(m.unit)}`;
+    const g = groups.get(key) ?? { key, desc, unit: m.unit || art?.unit || '', code: art?.code ?? '', qty: 0 };
+    g.qty = round2(g.qty + m.qty);
+    groups.set(key, g);
+  }
+  return [...groups.values()].sort((a, b) => a.desc.localeCompare(b.desc, 'nl'));
+}
+
+/** Prijs zoeken: eerder gekoppeld, dan op artikelcode, dan op exacte omschrijving */
+export function findPrice(cfg, lists, g) {
+  const get = (supplier, code) => { const x = lists[supplier]?.items.find((i) => i[0] === code); return x ? { supplier, code: x[0], desc: x[1], unit: x[2], net: x[3] } : null; };
+  const al = cfg.aliases?.[g.key];
+  if (al) { const r = get(al.supplier, al.code); if (r) return r; }
+  const ids = Object.keys(lists).filter((id) => lists[id]?.items?.length);
+  if (g.code) for (const id of ids) { const r = get(id, g.code); if (r) return r; }
+  const d = norm(g.desc);
+  if (d) for (const id of ids) { const x = lists[id].items.find((i) => norm(i[1]) === d || norm(i[0]) === d); if (x) return { supplier: id, code: x[0], desc: x[1], unit: x[2], net: x[3] }; }
+  return null;
+}
+
+export const lineAmount = (qty, rate) => (rate == null || qty == null ? 0 : round2(Number(qty) * Number(rate)));
+export const matPrice = (l) => (l.net == null ? null : salePrice(l.net, l.margin));
+
+/** Totalen van een concept */
+export function totals(c) {
+  const hours = round2(c.hours.reduce((t, l) => t + lineAmount(l.qty, l.rate), 0));
+  const travel = round2(lineAmount(c.travel.qty, c.travel.rate) + lineAmount(c.km.qty, c.km.rate));
+  const material = round2(c.mats.reduce((t, l) => t + lineAmount(l.qty, matPrice(l)), 0));
+  return { hours, travel, material, total: round2(hours + travel + material) };
+}
+
+/** Concept opbouwen uit de verzamelde gegevens, de tarieven en de prijslijsten */
+export function buildConcept(master, data, cfg, lists) {
+  const { travel, km } = travelLines(data.segs, cfg);
+  const mats = matGroups(master, data.mats).map((g) => {
+    const match = findPrice(cfg, lists, g);
+    return { ...g, match, net: match?.net ?? null, margin: match ? marginOf(cfg, match.supplier, match.code) : cfg.margin ?? 0 };
+  });
+  return { hours: hourLines(master, data.segs, cfg), travel, km, mats };
+}
+
+// ---------- Register van de facturen (OneDrive) ----------
+const registerPath = (folders) => `${folders.facturen}/facturen.json`;
+async function readRegister(drive, folders) {
+  const r = await drive.readJson(registerPath(folders));
+  return { list: r?.data?.invoices ?? [], eTag: r?.eTag ?? null };
+}
+async function addToRegister(drive, folders, entry) {
+  for (let i = 0; i < 3; i++) {
+    const { list, eTag } = await readRegister(drive, folders);
+    try { await drive.writeJson(registerPath(folders), { invoices: [...list, entry] }, eTag); return; } catch (e) { if (!e.conflict) throw e; }
+  }
+  throw new Error('Het register van de facturen kon niet bijgewerkt worden. Probeer opnieuw.');
+}
+
+// ---------- PDF ----------
+const JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js';
+const AUTOTABLE = 'https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js';
+const loadScript = (src) => new Promise((ok, fail) => {
+  if (document.querySelector(`script[src="${src}"]`)) { ok(); return; }
+  const s = Object.assign(document.createElement('script'), { src });
+  s.onload = ok; s.onerror = () => fail(new Error('PDF-module kon niet geladen worden (internet nodig).'));
+  document.head.append(s);
+});
+async function loadPdf() {
+  if (!window.jspdf) await loadScript(JSPDF);
+  if (!window.jspdf.jsPDF.API.autoTable) await loadScript(AUTOTABLE);
+  return window.jspdf.jsPDF;
+}
+async function logoPng() {
+  try {
+    const img = new Image();
+    img.src = './logo.svg';
+    await img.decode();
+    const c = document.createElement('canvas');
+    // klein houden: ~600 px breed volstaat voor 50 mm op papier
+    const w0 = img.naturalWidth || 300; const h0 = img.naturalHeight || 80;
+    c.width = 600; c.height = Math.round((600 * h0) / w0);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return { data: c.toDataURL('image/png'), ratio: c.height / c.width };
+  } catch { return null; }
+}
+// jsPDF kent geen smalle spaties: gewone spaties gebruiken
+const eurPdf = (n) => new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' }).format(n ?? 0).replace(/[  ]/g, ' ');
+const numPdf = (n, d = 2) => Number(n ?? 0).toLocaleString('nl-BE', { minimumFractionDigits: d, maximumFractionDigits: d });
+const dLong = (d) => fmtDate(d, { day: 'numeric', month: 'long', year: 'numeric' });
+
+async function pdfHead(doc, cfg, title, info2) {
+  const logo = await logoPng();
+  let y = 16;
+  if (logo) { doc.addImage(logo.data, 'PNG', 14, 10, 30, 30 * logo.ratio, 'logo', 'FAST'); y = 10 + 30 * logo.ratio + 6; }
+  const co = cfg.company ?? {};
+  doc.setFontSize(8.5); doc.setTextColor(90);
+  const coLines = [co.name || 'Enautec', ...(co.address ? String(co.address).split('\n') : []), co.vat ? `Btw ${co.vat}` : '', [co.phone, co.email].filter(Boolean).join(' · ')].filter(Boolean);
+  doc.text(coLines, 196, 14, { align: 'right' });
+  doc.setTextColor(0); doc.setFontSize(16); doc.setFont('helvetica', 'bold');
+  y = Math.max(y, 14 + coLines.length * 4) + 4;
+  doc.text(title, 14, y);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  doc.text(info2, 14, y + 7);
+  return y + 7 + info2.length * 4.5 + 2;
+}
+
+/** PDF-bijlage met prijzen (excl. btw) */
+export async function invoicePdf({ cfg, concept, customer, project, from, to, date }) {
+  const jsPDF = await loadPdf();
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+  const cust = [customer?.name, customer?.street, [customer?.postcode, customer?.city].filter(Boolean).join(' '), customer?.vat ? `Btw ${customer.vat}` : ''].filter(Boolean);
+  let y = await pdfHead(doc, cfg, 'Factuurbijlage', [`Klant: ${cust[0] ?? '—'}`, ...cust.slice(1).map((x) => `        ${x}`), `Project: ${project}`, `Periode: ${dLong(from)} tot ${dLong(to)}`, `Factuurdatum: ${dLong(date)}`]);
+  const t = totals(concept);
+  const table = (head, body, foot) => {
+    doc.autoTable({ startY: y, head: [head], body, foot: foot ? [foot] : undefined, theme: 'striped', styles: { fontSize: 9, cellPadding: 1.6 },
+      headStyles: { fillColor: [17, 17, 17] }, footStyles: { fillColor: [235, 235, 235], textColor: 0, fontStyle: 'bold' },
+      columnStyles: { 0: { cellWidth: 82 } }, margin: { left: 14, right: 14 },
+      didParseCell: (c) => { if (c.column.index > 0) c.cell.styles.halign = 'right'; } });
+    y = doc.lastAutoTable.finalY + 6;
+  };
+  const hours = concept.hours.filter((l) => l.qty);
+  if (hours.length) table(['Uren', 'Aantal', 'Tarief', 'Bedrag'], hours.map((l) => [l.label, `${numPdf(l.qty)} u`, eurPdf(l.rate), eurPdf(lineAmount(l.qty, l.rate))]), ['Subtotaal uren', '', '', eurPdf(t.hours)]);
+  const tr = [];
+  if (concept.travel.qty) tr.push(['Verplaatsing', `${numPdf(concept.travel.qty)} u`, eurPdf(concept.travel.rate), eurPdf(lineAmount(concept.travel.qty, concept.travel.rate))]);
+  if (concept.km.qty) tr.push(['Kilometers', `${numPdf(concept.km.qty, 1)} km`, eurPdf(concept.km.rate), eurPdf(lineAmount(concept.km.qty, concept.km.rate))]);
+  if (tr.length) table(['Verplaatsing', 'Aantal', 'Tarief', 'Bedrag'], tr, ['Subtotaal verplaatsing', '', '', eurPdf(t.travel)]);
+  const mats = concept.mats.filter((l) => l.qty);
+  if (mats.length) table(['Materiaal', 'Aantal', 'Eenheidsprijs', 'Bedrag'], mats.map((l) => [l.desc, `${numPdf(l.qty, l.qty % 1 ? 2 : 0)} ${l.unit}`.trim(), eurPdf(matPrice(l)), eurPdf(lineAmount(l.qty, matPrice(l)))]), ['Subtotaal materiaal', '', '', eurPdf(t.material)]);
+  doc.autoTable({ startY: y, body: [['Totaal excl. btw', eurPdf(t.total)]], theme: 'plain', styles: { fontSize: 12, fontStyle: 'bold', halign: 'right' }, columnStyles: { 0: { cellWidth: 140 } }, margin: { left: 14, right: 14 } });
+  return doc.output('blob');
+}
+
+/** Urenlijst zonder prijzen: elke regel per dag en werknemer */
+export async function hoursPdf({ cfg, master, data, customer, project, from, to }) {
+  const jsPDF = await loadPdf();
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+  const y = await pdfHead(doc, cfg, 'Urenlijst', [`Klant: ${customer?.name ?? '—'}`, `Project: ${project}`, `Periode: ${dLong(from)} tot ${dLong(to)}`]);
+  const body = data.segs.map((s) => [fmtDate(s.date, { weekday: 'short', day: 'numeric', month: 'short' }), s.employee, `${localTime(s.start)}–${localTime(s.end)}`,
+    WORK_KINDS.has(s.kind) ? `${workTypeName(master, s.workType) || 'Werk'}${s.kind === 'atelier' ? ' (atelier)' : ''}` : KINDS[s.kind] ?? s.kind,
+    `${numPdf(h2(Math.round((s.end - s.start) / 60000)))} u`, s.km ? `${numPdf(s.km, 1)}` : '']);
+  const work = round2(data.segs.filter((s) => WORK_KINDS.has(s.kind)).reduce((t, s) => t + h2(Math.round((s.end - s.start) / 60000)), 0));
+  const trav = round2(data.segs.filter((s) => TRAVEL_KINDS.has(s.kind)).reduce((t, s) => t + h2(Math.round((s.end - s.start) / 60000)), 0));
+  const km = round2(data.segs.reduce((t, s) => t + (s.km || 0), 0));
+  doc.autoTable({ startY: y, head: [['Datum', 'Werknemer', 'Van–tot', 'Soort', 'Uren', 'Km']], body,
+    foot: [['Totaal', '', '', `werk ${numPdf(work)} u · verpl. ${numPdf(trav)} u`, `${numPdf(round2(work + trav))} u`, km ? numPdf(km, 1) : '']],
+    theme: 'striped', styles: { fontSize: 8.5, cellPadding: 1.4 }, headStyles: { fillColor: [17, 17, 17] }, footStyles: { fillColor: [235, 235, 235], textColor: 0, fontStyle: 'bold' },
+    margin: { left: 14, right: 14 }, didParseCell: (c) => { if (c.column.index >= 4) c.cell.styles.halign = 'right'; } });
+  return doc.output('blob');
+}
+
+// ---------- Scherm: Facturatie → Factuurbijlage ----------
+const eur = (n) => (n == null ? '—' : new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' }).format(n));
+const nl = (v) => (v == null ? '' : String(v).replace('.', ','));
+const safeName = (s) => String(s ?? '').replace(/[\\/:*?"<>|#%]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 80);
+let form = null; // onthouden tussen het hertekenen: { pid, from, to, date }
+
+export async function invoiceView(view, ctx, { loadRegs }) {
+  const book = await openBook(view, ctx);
+  if (!book) return;
+  const drive = ctx.officeDrive();
+  const folders = await ctx.msFolders();
+  if (!folders.facturen) {
+    view.innerHTML = `<section class="card"><p class="warn-text">Kies eerst de OneDrive-map voor de facturen.</p><a class="btn primary" href="#beheer/mappen">Naar OneDrive-mappen</a></section>`;
+    return;
+  }
+  const m = ctx.master();
+  // enkel projecten in regie (offertes en projecten op offerte krijgen een nacalculatie)
+  const projects = alive(m.projects).filter((p) => p.stage !== 'offerte' && p.billing !== 'offerte').sort((a, b) => projectLabel(a, m).localeCompare(projectLabel(b, m), 'nl'));
+  let register = [];
+  try { register = (await readRegister(drive, folders)).list; } catch (e) { toast(e.message, 'err'); }
+  const lastOf = (pid) => register.filter((r) => r.projectId === pid).sort((a, b) => b.to.localeCompare(a.to))[0] ?? null;
+  form ??= { pid: '', from: `${today().slice(0, 7)}-01`, to: today(), date: today() };
+
+  view.innerHTML = `<section class="card"><h2>Factuurbijlage maken${info('Voor projecten in regie. Enkel bevestigde dagen. Je ziet eerst een concept dat je kan aanpassen; pas bij Afronden komen de bijlage en de urenlijst op OneDrive.')}</h2>
+    <form class="form-grid" id="fbForm">
+      <label style="grid-column:1/-1"><span>Project</span><select name="pid" required><option value="">— kies een project —</option>${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === form.pid ? 'selected' : ''}>${esc(projectLabel(p, m))}</option>`).join('')}</select></label>
+      <label><span>Van</span><input type="date" name="from" value="${form.from}" required></label>
+      <label><span>Tot</span><input type="date" name="to" value="${form.to}" required></label>
+      <label><span>Factuurdatum</span><input type="date" name="date" value="${form.date}" required></label>
+      <div class="row" style="grid-column:1/-1"><button class="primary">Concept maken</button></div>
+    </form><p class="muted small" id="fbLast"></p></section>
+    <div id="fbConcept"></div>`;
+  const f = view.querySelector('#fbForm');
+  const last = view.querySelector('#fbLast');
+  const showLast = () => {
+    const l = lastOf(f.elements.pid.value);
+    last.innerHTML = l ? `Vorige bijlage voor dit project: ${esc(fmtDate(l.from, { day: 'numeric', month: 'short' }))} tot ${esc(dLong(l.to))} (factuurdatum ${esc(dLong(l.date))}).` : '';
+  };
+  showLast();
+  f.elements.pid.onchange = () => {
+    const l = lastOf(f.elements.pid.value);
+    if (l) f.elements.from.value = shiftDate(l.to, 1);
+    showLast();
+  };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    form = { pid: f.elements.pid.value, from: f.elements.from.value, to: f.elements.to.value, date: f.elements.date.value };
+    if (!form.pid) return toast('Kies een project.', 'err');
+    if (!isDate(form.from) || !isDate(form.to) || form.from > form.to || !isDate(form.date)) return toast('Kies een geldige periode en factuurdatum.', 'err');
+    const box = view.querySelector('#fbConcept');
+    box.innerHTML = '<p class="muted">Uren en materiaal ophalen…</p>';
+    try {
+      const regs = await loadRegs(form.from, form.to);
+      await book.allLists();
+      const data = gatherProject(ctx.master(), regs, form.pid, form.from, form.to);
+      const concept = buildConcept(ctx.master(), data, book.cfg, book.lists);
+      const overlap = register.filter((r) => r.projectId === form.pid && r.from <= form.to && r.to >= form.from);
+      conceptView(box, { ctx, book, drive, folders, data, concept, overlap, form: { ...form }, onDone: () => invoiceView(view, ctx, { loadRegs }) });
+    } catch (err) { box.innerHTML = `<div class="card error">${esc(err.message)}</div>`; }
+  };
+}
+
+function conceptView(box, { ctx, book, drive, folders, data, concept, overlap, form: fm, onDone }) {
+  const m = ctx.master();
+  const p = m.projects.find((x) => x.id === fm.pid);
+  const customer = m.customers.find((c) => c.id === p?.customer_id) ?? null;
+  const pname = projectLabel(p, m);
+  const num = (v) => parseInput(v);
+  const inp = (attrs, v, w = '5em') => `<input ${attrs} inputmode="decimal" value="${nl(v)}" style="width:${w}" autocomplete="off">`;
+  let search = null; // materiaalregel waarvoor een prijs gezocht wordt
+
+  const draw = () => {
+    const t = totals(concept);
+    const missingRate = [...concept.hours, ...(concept.travel.qty ? [concept.travel] : []), ...(concept.km.qty ? [concept.km] : [])].filter((l) => l.qty && l.rate == null);
+    const unpriced = concept.mats.filter((l) => l.net == null);
+    box.innerHTML = `<section class="card fb-concept"><h2>Concept · ${esc(pname)}</h2>
+      <p class="muted small">${esc(customer?.name ?? 'Geen klant')} · ${esc(dLong(fm.from))} tot ${esc(dLong(fm.to))} · factuurdatum ${esc(dLong(fm.date))} → OneDrive <code>${esc(invoiceFolder(folders.facturen, fm.date))}</code></p>
+      ${data.open.length ? `<div class="notice">⚠ ${data.open.length} dag(en) met dit project zijn nog niet bevestigd en tellen niet mee: ${data.open.slice(0, 6).map((o) => `${esc(o.employee)} ${esc(fmtDate(o.date, { day: 'numeric', month: 'short' }))}`).join(', ')}${data.open.length > 6 ? ', …' : ''}.</div>` : ''}
+      ${overlap.length ? `<div class="notice">⚠ Er bestaat al een bijlage voor dit project die deze periode overlapt (${overlap.map((r) => `${esc(dLong(r.from))} – ${esc(dLong(r.to))}`).join('; ')}).</div>` : ''}
+      ${!data.segs.length && !data.mats.length ? '<p class="warn-text">Geen bevestigde uren of materiaal voor dit project in deze periode.</p>' : ''}
+      <h3>Uren</h3>
+      ${concept.hours.length ? `<table class="fb-table"><thead><tr><th>Soort werk</th><th class="num">Uren</th><th class="num">Tarief</th><th class="num">Bedrag</th></tr></thead><tbody>
+        ${concept.hours.map((l, i) => `<tr><td>${esc(l.label)}</td><td class="num">${inp(`data-h="${i}" data-f="qty"`, l.qty)}</td><td class="num">${inp(`data-h="${i}" data-f="rate" class="${l.rate == null ? 'bad' : ''}"`, l.rate)}</td><td class="num">${eur(lineAmount(l.qty, l.rate))}</td></tr>`).join('')}
+        </tbody></table>` : '<p class="muted small">Geen werkuren.</p>'}
+      <h3>Verplaatsing</h3>
+      <table class="fb-table"><tbody>
+        <tr><td>Verplaatsing (u)</td><td class="num">${inp('data-t="travel" data-f="qty"', concept.travel.qty)}</td><td class="num">${inp(`data-t="travel" data-f="rate" class="${concept.travel.qty && concept.travel.rate == null ? 'bad' : ''}"`, concept.travel.rate)}</td><td class="num">${eur(lineAmount(concept.travel.qty, concept.travel.rate))}</td></tr>
+        <tr><td>Kilometers</td><td class="num">${inp('data-t="km" data-f="qty"', concept.km.qty)}</td><td class="num">${inp(`data-t="km" data-f="rate" class="${concept.km.qty && concept.km.rate == null ? 'bad' : ''}"`, concept.km.rate)}</td><td class="num">${eur(lineAmount(concept.km.qty, concept.km.rate))}</td></tr>
+      </tbody></table>
+      <h3>Materiaal${info('Netto = prijslijst (of zelf ingevuld). De marge kan je hier per regel aanpassen voor deze factuur; met 📌 bewaar je ze als marge van dat artikel.')}</h3>
+      ${concept.mats.length ? `<div class="table-wrap"><table class="fb-table fb-mats"><thead><tr><th>Omschrijving</th><th class="num">Aantal</th><th class="num">Netto</th><th class="num">Marge %</th><th class="num">Prijs</th><th class="num">Bedrag</th></tr></thead><tbody>
+        ${concept.mats.map((l, i) => `<tr class="${l.net == null ? 'fb-bad' : ''}"><td><b>${esc(l.desc)}</b><br><small class="muted">${l.match ? `${esc(book.lists[l.match.supplier]?.name ?? l.match.supplier)} · ${esc(l.match.code)}${norm(l.match.desc) !== norm(l.desc) ? ` · ${esc(l.match.desc)}` : ''}` : 'geen prijs gevonden'}</small>
+            <button type="button" class="link small" data-find="${i}">${l.match ? 'Ander artikel' : '🔍 Prijs zoeken'}</button>
+            ${search === i ? `<div class="fb-search"><input type="search" placeholder="Zoek in de prijslijsten…" autocomplete="off" value="${esc(l.desc)}"><ul></ul></div>` : ''}</td>
+          <td class="num" data-l="Aantal${l.unit ? ` (${esc(l.unit)})` : ''}">${inp(`data-m="${i}" data-f="qty"`, l.qty, '4.5em')} <small class="muted fb-unit">${esc(l.unit)}</small></td>
+          <td class="num" data-l="Netto">${inp(`data-m="${i}" data-f="net"`, l.net, '5.5em')}</td>
+          <td class="num" data-l="Marge %">${inp(`data-m="${i}" data-f="margin"`, l.margin, '4em')}${l.match && l.margin !== marginOf(book.cfg, l.match.supplier, l.match.code) ? `<button type="button" class="link small" data-pin="${i}" title="Als marge van dit artikel bewaren">📌</button>` : ''}</td>
+          <td class="num" data-l="Prijs">${eur(matPrice(l))}</td><td class="num" data-l="Bedrag"><b>${eur(lineAmount(l.qty, matPrice(l)))}</b></td></tr>`).join('')}
+        </tbody></table></div>` : '<p class="muted small">Geen materiaal.</p>'}
+      <div class="fb-totals">
+        <div><span>Uren</span><b>${eur(t.hours)}</b></div><div><span>Verplaatsing en km</span><b>${eur(t.travel)}</b></div><div><span>Materiaal</span><b>${eur(t.material)}</b></div>
+        <div class="fb-total"><span>Totaal excl. btw</span><b>${eur(t.total)}</b></div></div>
+      ${missingRate.length || unpriced.length ? `<p class="warn-text small">Nog in te vullen: ${[missingRate.length ? `${missingRate.length} tarief/tarieven` : '', unpriced.length ? `${unpriced.length} materiaalprijs/-prijzen` : ''].filter(Boolean).join(' en ')} (rood).</p>` : ''}
+      <div class="row"><button type="button" class="primary" data-act="finish" ${data.segs.length || data.mats.length ? '' : 'disabled'}>Afronden en op OneDrive zetten</button><button type="button" class="secondary" data-act="preview">PDF bekijken</button></div>
+      <div id="fbOut"></div></section>`;
+    wire();
+  };
+
+  const wire = () => {
+    box.querySelectorAll('input[data-f]').forEach((el) => el.onchange = () => {
+      const v = el.value.trim() === '' ? null : num(el.value);
+      if (el.value.trim() && (v === null || v < 0)) { toast('Vul een geldig getal in.', 'err'); return; }
+      const f = el.dataset.f;
+      if (el.dataset.h != null) concept.hours[Number(el.dataset.h)][f] = v;
+      else if (el.dataset.t) concept[el.dataset.t][f] = v;
+      else if (el.dataset.m != null) { const l = concept.mats[Number(el.dataset.m)]; l[f] = f === 'margin' ? v ?? 0 : v; }
+      draw();
+    });
+    box.querySelectorAll('[data-pin]').forEach((b) => b.onclick = async () => {
+      const l = concept.mats[Number(b.dataset.pin)];
+      try { await book.change((c) => { c.margins[priceKey(l.match.supplier, l.match.code)] = l.margin; }); toast(`Marge ${nl(l.margin)} % bewaard voor dit artikel`, 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
+    });
+    box.querySelectorAll('[data-find]').forEach((b) => b.onclick = () => { search = search === Number(b.dataset.find) ? null : Number(b.dataset.find); draw(); });
+    const sb = box.querySelector('.fb-search');
+    if (sb) {
+      const q = sb.querySelector('input');
+      const ul = sb.querySelector('ul');
+      const show = () => {
+        const hits = searchItems(book.lists, q.value, 12);
+        ul.innerHTML = hits.length ? hits.map((x, k) => `<li><button type="button" class="link" data-hit="${k}">${esc(x.desc || x.code)} <small class="muted">${esc(book.lists[x.supplier]?.name ?? x.supplier)} · ${esc(x.code)} · ${eur(x.net)}${x.unit ? ` / ${esc(x.unit)}` : ''}</small></button></li>`).join('') : '<li class="muted small">Niets gevonden. Vul anders zelf een nettoprijs in.</li>';
+        ul.querySelectorAll('[data-hit]').forEach((h) => h.onclick = async () => {
+          const x = hits[Number(h.dataset.hit)];
+          const l = concept.mats[search];
+          Object.assign(l, { match: x, net: x.net, margin: marginOf(book.cfg, x.supplier, x.code) });
+          // onthouden: deze omschrijving hoort voortaan bij dit artikel
+          try { await book.change((c) => { c.aliases = { ...(c.aliases ?? {}), [l.key]: { supplier: x.supplier, code: x.code } }; }); } catch (e) { toast(e.message, 'err'); }
+          search = null;
+          draw();
+        });
+      };
+      q.oninput = show;
+      show();
+      q.focus();
+    }
+    box.querySelector('[data-act=preview]').onclick = () => run(false);
+    box.querySelector('[data-act=finish]').onclick = () => run(true);
+  };
+
+  const run = async (finish) => {
+    const out = box.querySelector('#fbOut');
+    const missing = concept.mats.filter((l) => l.qty && l.net == null).length + [...concept.hours, concept.travel, concept.km].filter((l) => l.qty && l.rate == null).length;
+    if (finish && missing && !(await confirmDialog({ title: 'Nog niet alles ingevuld', text: `${missing} regel(s) zonder prijs of tarief tellen als € 0. Toch afronden?`, ok: 'Toch afronden', cancel: 'Terug' }))) return;
+    const t = totals(concept);
+    if (finish && !(await confirmDialog({ title: 'Factuurbijlage afronden?', text: `${pname}: totaal ${eur(t.total)} excl. btw. De bijlage en de urenlijst komen op OneDrive in ${invoiceFolder(folders.facturen, fm.date)}.`, ok: 'Afronden', cancel: 'Annuleren' }))) return;
+    out.innerHTML = '<p class="muted">PDF maken…</p>';
+    try {
+      const base = { cfg: book.cfg, customer, project: pname, from: fm.from, to: fm.to };
+      const bijlage = await invoicePdf({ ...base, concept, date: fm.date });
+      const uren = await hoursPdf({ ...base, master: ctx.master(), data });
+      const tag = `${safeName(customer?.name ?? 'Zonder klant')} - ${safeName(p?.code ? `${p.code} ${p.name}` : p?.name)} - ${fm.date}`;
+      const names = { bijlage: `Factuurbijlage ${tag}.pdf`, uren: `Urenlijst ${tag}.pdf` };
+      if (!finish) {
+        const url = URL.createObjectURL(bijlage);
+        const url2 = URL.createObjectURL(uren);
+        out.innerHTML = `<p><a href="${url}" target="_blank" rel="noopener" download="${esc(names.bijlage)}">📄 Factuurbijlage (voorbeeld)</a> · <a href="${url2}" target="_blank" rel="noopener" download="${esc(names.uren)}">🕒 Urenlijst (voorbeeld)</a></p>`;
+        return;
+      }
+      out.innerHTML = '<p class="muted">Op OneDrive zetten…</p>';
+      const folder = invoiceFolder(folders.facturen, fm.date);
+      const r1 = await drive.upload(`${folder}/${names.bijlage}`, bijlage, 'application/pdf');
+      const r2 = await drive.upload(`${folder}/${names.uren}`, uren, 'application/pdf');
+      await addToRegister(drive, folders, {
+        id: `${fm.pid}|${fm.from}|${fm.to}|${Date.now()}`, projectId: fm.pid, project: pname, customer: customer?.name ?? '', from: fm.from, to: fm.to, date: fm.date,
+        total: t.total, hours: t.hours, travel: t.travel, material: t.material, files: [`${folder}/${names.bijlage}`, `${folder}/${names.uren}`], at: Date.now(), by: ctx.me?.()?.username ?? 'beheer',
+      });
+      toast('Factuurbijlage afgerond', 'ok');
+      box.innerHTML = `<section class="card"><p class="ok-text">✔ Bewaard op OneDrive in <b>${esc(folder)}</b>:</p>
+        <ul><li>${r1?.webUrl ? `<a href="${esc(r1.webUrl)}" target="_blank" rel="noopener">${esc(names.bijlage)}</a>` : esc(names.bijlage)}</li>
+        <li>${r2?.webUrl ? `<a href="${esc(r2.webUrl)}" target="_blank" rel="noopener">${esc(names.uren)}</a>` : esc(names.uren)}</li></ul>
+        <p>Totaal excl. btw: <b>${eur(t.total)}</b>. Neem dit bedrag over in Furoo en voeg de bijlage toe.</p>
+        <p class="muted small">Een volgende bijlage voor dit project begint vanaf ${esc(dLong(shiftDate(fm.to, 1)))}.</p>
+        <button type="button" class="secondary" data-act="again">Nieuwe bijlage</button></section>`;
+      box.querySelector('[data-act=again]').onclick = onDone;
+    } catch (e) { out.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+  };
+
+  draw();
+}
+
+// ---------- Nacalculatie (projecten op offerte) ----------
+/** Wat het project zou kosten in regie (verkooptarieven en verkoopprijzen) tegenover het offertebedrag */
+export function postCalc(concept, offer) {
+  const t = totals(concept);
+  const materialNet = round2(concept.mats.reduce((s, l) => s + lineAmount(l.qty, l.net), 0));
+  const diff = offer == null ? null : round2(offer - t.total);
+  return { ...t, materialNet, offer: offer ?? null, diff, pct: offer ? round2((diff / offer) * 100) : null };
+}
+
+const offersPath = (folders) => `${folders.offertes}/offertebedragen.json`;
+async function readOffers(drive, folders) {
+  const r = await drive.readJson(offersPath(folders));
+  return { map: r?.data?.projects ?? {}, eTag: r?.eTag ?? null };
+}
+async function saveOffer(drive, folders, pid, amount) {
+  for (let i = 0; i < 3; i++) {
+    const { map, eTag } = await readOffers(drive, folders);
+    const next = { ...map, [pid]: { amount, updated: Date.now() } };
+    if (amount == null) delete next[pid];
+    try { await drive.writeJson(offersPath(folders), { projects: next }, eTag); return next; } catch (e) { if (!e.conflict) throw e; }
+  }
+  throw new Error('Het offertebedrag kon niet bewaard worden. Probeer opnieuw.');
+}
+
+/** PDF (intern): nacalculatie */
+export async function postCalcPdf({ cfg, concept, calc, customer, project, from, to }) {
+  const jsPDF = await loadPdf();
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+  let y = await pdfHead(doc, cfg, 'Nacalculatie (intern)', [`Klant: ${customer?.name ?? '—'}`, `Project: ${project}`, `Periode: ${dLong(from)} tot ${dLong(to)}`, `Opgemaakt: ${dLong(today())}`]);
+  const table = (head, body, foot) => {
+    doc.autoTable({ startY: y, head: [head], body, foot: foot ? [foot] : undefined, theme: 'striped', styles: { fontSize: 9, cellPadding: 1.6 },
+      headStyles: { fillColor: [17, 17, 17] }, footStyles: { fillColor: [235, 235, 235], textColor: 0, fontStyle: 'bold' },
+      columnStyles: { 0: { cellWidth: 70 } }, margin: { left: 14, right: 14 }, didParseCell: (c) => { if (c.column.index > 0) c.cell.styles.halign = 'right'; } });
+    y = doc.lastAutoTable.finalY + 6;
+  };
+  const hours = concept.hours.filter((l) => l.qty);
+  if (hours.length) table(['Uren', 'Aantal', 'Tarief', 'Bedrag'], hours.map((l) => [l.label, `${numPdf(l.qty)} u`, eurPdf(l.rate), eurPdf(lineAmount(l.qty, l.rate))]), ['Uren', '', '', eurPdf(calc.hours)]);
+  const tr = [];
+  if (concept.travel.qty) tr.push(['Verplaatsing', `${numPdf(concept.travel.qty)} u`, eurPdf(concept.travel.rate), eurPdf(lineAmount(concept.travel.qty, concept.travel.rate))]);
+  if (concept.km.qty) tr.push(['Kilometers', `${numPdf(concept.km.qty, 1)} km`, eurPdf(concept.km.rate), eurPdf(lineAmount(concept.km.qty, concept.km.rate))]);
+  if (tr.length) table(['Verplaatsing', 'Aantal', 'Tarief', 'Bedrag'], tr, ['Verplaatsing', '', '', eurPdf(calc.travel)]);
+  const mats = concept.mats.filter((l) => l.qty);
+  if (mats.length) table(['Materiaal', 'Aantal', 'Netto', 'Verkoop', 'Bedrag'], mats.map((l) => [l.desc, `${numPdf(l.qty, l.qty % 1 ? 2 : 0)} ${l.unit}`.trim(), eurPdf(l.net), eurPdf(matPrice(l)), eurPdf(lineAmount(l.qty, matPrice(l)))]),
+    ['Materiaal', '', eurPdf(calc.materialNet), '', eurPdf(calc.material)]);
+  const rows = [['Volgens regie (verkooptarieven)', eurPdf(calc.total)], ['Offertebedrag', calc.offer == null ? '—' : eurPdf(calc.offer)]];
+  if (calc.diff != null) rows.push([calc.diff >= 0 ? 'Onder de offerte (winst t.o.v. regie)' : 'Boven de offerte (verlies t.o.v. regie)', `${eurPdf(Math.abs(calc.diff))} (${numPdf(Math.abs(calc.pct), 1)} %)`]);
+  doc.autoTable({ startY: y, body: rows, theme: 'plain', styles: { fontSize: 11, fontStyle: 'bold' }, columnStyles: { 0: { cellWidth: 130 }, 1: { halign: 'right' } }, margin: { left: 14, right: 14 } });
+  return doc.output('blob');
+}
+
+let ncForm = null;
+/** Facturatie → Nacalculatie: projecten op offerte */
+export async function postCalcView(view, ctx, { loadRegs }) {
+  const book = await openBook(view, ctx);
+  if (!book) return;
+  const drive = ctx.officeDrive();
+  const folders = await ctx.msFolders();
+  if (!folders.offertes) {
+    view.innerHTML = `<section class="card"><p class="warn-text">Kies eerst de OneDrive-map voor de offertes.</p><a class="btn primary" href="#beheer/mappen">Naar OneDrive-mappen</a></section>`;
+    return;
+  }
+  const m = ctx.master();
+  const projects = alive(m.projects).filter((p) => p.stage !== 'offerte' && p.billing === 'offerte').sort((a, b) => projectLabel(a, m).localeCompare(projectLabel(b, m), 'nl'));
+  let offers = {};
+  try { offers = (await readOffers(drive, folders)).map; } catch (e) { toast(e.message, 'err'); }
+  const startOf = (p) => (p?.created_at ? new Date(p.created_at).toISOString().slice(0, 10) : `${today().slice(0, 4)}-01-01`);
+  ncForm ??= { pid: '', from: '', to: today() };
+
+  view.innerHTML = `<section class="card"><h2>Regie tegenover offerte${info('Voor projecten op offerte: wat het project zou kosten tegen jullie verkooptarieven en verkoopprijzen (zoals in regie), tegenover het offertebedrag. Enkel bevestigde dagen. Intern, niet voor de klant.')}</h2>
+    ${projects.length ? '' : '<p class="muted">Nog geen projecten op offerte. Een offerte wordt een project op offerte met "Offerte aanvaard → naar Actueel".</p>'}
+    <form class="form-grid" id="ncForm">
+      <label style="grid-column:1/-1"><span>Project op offerte</span><select name="pid" required><option value="">— kies een project —</option>${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === ncForm.pid ? 'selected' : ''}>${esc(projectLabel(p, m))}</option>`).join('')}</select></label>
+      <label><span>Offertebedrag (excl. btw)</span><input name="offer" inputmode="decimal" autocomplete="off" placeholder="bv. 12.500"></label>
+      <label><span>Van</span><input type="date" name="from" value="${ncForm.from}" required></label>
+      <label><span>Tot</span><input type="date" name="to" value="${ncForm.to}" required></label>
+      <div class="row" style="grid-column:1/-1"><button class="primary">Berekenen</button></div>
+    </form></section><div id="ncOut"></div>`;
+  const f = view.querySelector('#ncForm');
+  // ander project: offertebedrag invullen en "Van" op de start van het project zetten
+  const fill = (changed) => {
+    const p = projects.find((x) => x.id === f.elements.pid.value);
+    f.elements.offer.value = nl(offers[f.elements.pid.value]?.amount ?? null);
+    if (p && (changed || !f.elements.from.value)) f.elements.from.value = startOf(p);
+  };
+  fill(false);
+  f.elements.pid.onchange = () => fill(true);
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    ncForm = { pid: f.elements.pid.value, from: f.elements.from.value, to: f.elements.to.value };
+    if (!ncForm.pid) return toast('Kies een project.', 'err');
+    if (!isDate(ncForm.from) || !isDate(ncForm.to) || ncForm.from > ncForm.to) return toast('Kies een geldige periode.', 'err');
+    const raw = f.elements.offer.value.trim();
+    const offer = raw ? parseInput(raw) : null;
+    if (raw && (offer === null || offer < 0)) return toast('Vul een geldig offertebedrag in.', 'err');
+    const out = view.querySelector('#ncOut');
+    out.innerHTML = '<p class="muted">Uren en materiaal ophalen…</p>';
+    try {
+      if ((offers[ncForm.pid]?.amount ?? null) !== offer) offers = await saveOffer(drive, folders, ncForm.pid, offer);
+      const regs = await loadRegs(ncForm.from, ncForm.to);
+      await book.allLists();
+      const data = gatherProject(ctx.master(), regs, ncForm.pid, ncForm.from, ncForm.to);
+      const concept = buildConcept(ctx.master(), data, book.cfg, book.lists);
+      resultView(out, { ctx, book, drive, folders, data, concept, offer, fm: { ...ncForm } });
+    } catch (err) { out.innerHTML = `<div class="card error">${esc(err.message)}</div>`; }
+  };
+}
+
+function resultView(box, { ctx, book, drive, folders, data, concept, offer, fm }) {
+  const m = ctx.master();
+  const p = m.projects.find((x) => x.id === fm.pid);
+  const customer = m.customers.find((c) => c.id === p?.customer_id) ?? null;
+  const pname = projectLabel(p, m);
+  const draw = () => {
+    const c = postCalc(concept, offer);
+    const unpriced = concept.mats.filter((l) => l.net == null);
+    const noRate = [...concept.hours, concept.travel, concept.km].filter((l) => l.qty && l.rate == null).length;
+    box.innerHTML = `<section class="card fb-concept"><h2>${esc(pname)}</h2>
+      <p class="muted small">${esc(customer?.name ?? 'Geen klant')} · ${esc(dLong(fm.from))} tot ${esc(dLong(fm.to))}</p>
+      ${data.open.length ? `<div class="notice">⚠ ${data.open.length} dag(en) met dit project zijn nog niet bevestigd en tellen niet mee.</div>` : ''}
+      ${noRate ? `<div class="notice">⚠ ${noRate} soort(en) uren zonder tarief tellen als € 0. Vul ze in bij Instellingen → Tarieven.</div>` : ''}
+      <div class="nc-sum">
+        <div><span>Uren (${esc(nl(round2(concept.hours.reduce((s, l) => s + (l.qty || 0), 0))))} u)</span><b>${eur(c.hours)}</b></div>
+        <div><span>Verplaatsing en km</span><b>${eur(c.travel)}</b></div>
+        <div><span>Materiaal (netto ${eur(c.materialNet)})</span><b>${eur(c.material)}</b></div>
+        <div class="fb-total"><span>Volgens regie</span><b>${eur(c.total)}</b></div>
+        <div><span>Offertebedrag</span><b>${offer == null ? '—' : eur(offer)}</b></div>
+        ${c.diff != null ? `<div class="nc-diff ${c.diff >= 0 ? 'ok' : 'bad'}"><span>${c.diff >= 0 ? 'Onder de offerte' : 'Boven de offerte'}</span><b>${c.diff >= 0 ? '' : '−'}${eur(Math.abs(c.diff))} · ${nl(Math.abs(c.pct))} %</b></div>` : '<p class="muted small">Vul het offertebedrag in om te vergelijken.</p>'}
+      </div>
+      <details class="nc-detail"><summary>Detail</summary>
+        <table class="fb-table"><tbody>
+          ${concept.hours.map((l) => `<tr><td>${esc(l.label)}</td><td class="num">${nl(l.qty)} u</td><td class="num">${eur(l.rate)}</td><td class="num">${eur(lineAmount(l.qty, l.rate))}</td></tr>`).join('')}
+          <tr><td>Verplaatsing</td><td class="num">${nl(concept.travel.qty)} u</td><td class="num">${eur(concept.travel.rate)}</td><td class="num">${eur(lineAmount(concept.travel.qty, concept.travel.rate))}</td></tr>
+          <tr><td>Kilometers</td><td class="num">${nl(concept.km.qty)} km</td><td class="num">${eur(concept.km.rate)}</td><td class="num">${eur(lineAmount(concept.km.qty, concept.km.rate))}</td></tr>
+        </tbody></table>
+        ${concept.mats.length ? `<table class="fb-table"><thead><tr><th>Materiaal</th><th class="num">Aantal</th><th class="num">Netto</th><th class="num">Verkoop</th></tr></thead><tbody>
+          ${concept.mats.map((l, i) => `<tr class="${l.net == null ? 'fb-bad' : ''}"><td>${esc(l.desc)}</td><td class="num">${nl(l.qty)} ${esc(l.unit)}</td>
+            <td class="num">${l.net == null ? `<input data-net="${i}" inputmode="decimal" style="width:5.5em" placeholder="netto">` : eur(l.net)}</td><td class="num">${eur(lineAmount(l.qty, matPrice(l)))}</td></tr>`).join('')}</tbody></table>` : ''}
+      </details>
+      ${unpriced.length ? `<p class="warn-text small">${unpriced.length} materiaalregel(s) zonder prijs tellen als € 0. Vul hierboven bij Detail een nettoprijs in, of koppel ze bij een factuurbijlage of in Prijslijsten.</p>` : ''}
+      <div class="row"><button type="button" class="primary" data-act="save">PDF bewaren in de map offertes</button><button type="button" class="secondary" data-act="preview">PDF bekijken</button></div>
+      <div id="ncPdf"></div></section>`;
+    box.querySelectorAll('[data-net]').forEach((el) => el.onchange = () => {
+      const v = parseInput(el.value);
+      if (v === null || v < 0) return toast('Vul een geldige prijs in.', 'err');
+      concept.mats[Number(el.dataset.net)].net = v;
+      draw();
+      box.querySelector('.nc-detail').open = true;
+    });
+    const pdf = async (save) => {
+      const out = box.querySelector('#ncPdf');
+      out.innerHTML = '<p class="muted">PDF maken…</p>';
+      try {
+        const blob = await postCalcPdf({ cfg: book.cfg, concept, calc: postCalc(concept, offer), customer, project: pname, from: fm.from, to: fm.to });
+        const name = `Nacalculatie ${safeName(customer?.name ?? 'Zonder klant')} - ${safeName(p?.code ? `${p.code} ${p.name}` : p?.name)} - ${today()}.pdf`;
+        if (!save) { out.innerHTML = `<p><a href="${URL.createObjectURL(blob)}" target="_blank" rel="noopener" download="${esc(name)}">📄 Nacalculatie (voorbeeld)</a></p>`; return; }
+        const path = `${folders.offertes}/Nacalculaties/${name}`;
+        const r = await drive.upload(path, blob, 'application/pdf');
+        out.innerHTML = `<p class="ok-text">✔ Bewaard op OneDrive: ${r?.webUrl ? `<a href="${esc(r.webUrl)}" target="_blank" rel="noopener">${esc(path)}</a>` : `<b>${esc(path)}</b>`}</p>`;
+      } catch (e) { out.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
+    };
+    box.querySelector('[data-act=preview]').onclick = () => pdf(false);
+    box.querySelector('[data-act=save]').onclick = () => pdf(true);
+  };
+  draw();
+}

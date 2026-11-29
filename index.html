@@ -635,6 +635,63 @@ main:has(.plan-admin) { max-width: 1400px; }
 .pp-done-group > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 10px 16px; cursor: pointer; font-weight: 700; color: var(--muted); }
 .pp-done-group > summary::-webkit-details-marker { display: none; }
 .pp-done-note { margin: -4px 16px 8px; }
+/* Tarieven en prijslijsten (beheer, facturatie) */
+.tar-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: .5px solid var(--line); }
+.tar-row:last-child { border-bottom: none; }
+.tar-in { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.tar-in input { width: 6.5em; text-align: right; }
+.tar-row .tar-in small { min-width: 3.4em; }
+.pl-list { list-style: none; margin: 0 0 8px; padding: 0; }
+.pl-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 0; border-bottom: .5px solid var(--line); }
+.pl-list li > span { flex: 1; min-width: 10em; }
+.pl-table .num { text-align: right; white-space: nowrap; }
+.pl-table .tar-in input { width: 4.5em; }
+.pl-margin.own { border-color: var(--fg); font-weight: 700; }
+.pl-import { border-top: .5px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.pl-diff { margin: 8px 0 4px; }
+.pl-changes ul { margin: 6px 0; padding-left: 18px; }
+.pl-table .pl-net { width: 5.5em; }
+/* Factuurbijlage: concept */
+.fb-concept h3 { margin: 16px 0 6px; }
+.fb-table { width: 100%; border-collapse: collapse; }
+.fb-table th, .fb-table td { padding: 6px 4px; border-bottom: .5px solid var(--line); vertical-align: top; text-align: left; }
+.fb-table .num { text-align: right; white-space: nowrap; }
+.fb-table input { text-align: right; padding: 6px 8px; min-height: 0; }
+.fb-table input.bad, .fb-bad input[data-f="net"] { border-color: var(--red); background: var(--red-soft); }
+.fb-bad td:first-child b { color: var(--red-text); }
+.fb-search { margin-top: 6px; }
+.fb-search ul { list-style: none; margin: 4px 0 0; padding: 0; max-height: 220px; overflow-y: auto; }
+.fb-search li { padding: 4px 0; border-bottom: .5px solid var(--line); }
+@media (max-width: 640px) {
+  .fb-mats thead { display: none; }
+  .fb-mats, .fb-mats tbody { display: block; }
+  .fb-mats tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; padding: 10px 0; border-bottom: .5px solid var(--line); }
+  .fb-mats td { border: none; padding: 0; text-align: left !important; }
+  .fb-mats td:first-child { grid-column: 1 / -1; }
+  .fb-mats td[data-l]::before { content: attr(data-l); display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+  .fb-mats td input { width: 100% !important; }
+  .fb-mats .fb-unit { display: none; }
+}
+.fb-totals { margin: 14px 0 8px; border-top: 1.5px solid var(--fg); padding-top: 8px; }
+.fb-totals > div { display: flex; justify-content: space-between; padding: 3px 0; }
+.fb-totals .fb-total { font-size: 18px; border-top: .5px solid var(--line); margin-top: 4px; padding-top: 6px; }
+/* Nacalculatie */
+.nc-sum > div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; }
+.nc-sum .fb-total { font-size: 17px; border-top: 1.5px solid var(--fg); margin-top: 6px; padding-top: 8px; }
+.nc-diff { font-size: 17px; border-radius: 10px; padding: 10px 12px !important; margin-top: 6px; }
+.nc-diff.ok { background: color-mix(in srgb, #34c759 15%, transparent); color: #1e7d34; }
+.nc-diff.bad { background: var(--red-soft); color: var(--red-text); }
+.nc-detail { margin: 12px 0; }
+.nc-detail .fb-table { margin-top: 8px; }
+/* OneDrive: map kiezen */
+.fp-path { font-size: 14px; margin: 0 0 8px; word-break: break-word; }
+.fp-list { list-style: none; margin: 0 0 10px; padding: 0; max-height: min(320px, 45vh); overflow-y: auto; border: .5px solid var(--line); border-radius: 10px; }
+.fp-list li { border-bottom: .5px solid var(--line); }
+.fp-list li:last-child { border-bottom: none; }
+.fp-list li.muted, .fp-list li.error { padding: 10px 12px; }
+.fp-dir { width: 100%; display: flex; align-items: center; gap: 8px; background: none; border: none; border-radius: 0; padding: 11px 12px; color: var(--fg); text-align: left; font-weight: 600; }
+.fp-dir .chev { margin-left: auto; color: var(--muted); font-size: 20px; }
+.fp-new input { flex: 1; min-width: 0; }
 /* beheer: project of offerte opzij vegen = verwijderen; de kop krijgt de achtergrond van de lijst */
 .pp-proj-swipe { border-bottom: none; }
 .pp-proj-swipe > .swipe-row { background: var(--surface); }

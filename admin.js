@@ -6,6 +6,8 @@ import { today, shiftDate, fmtDate, fmtHours, localTime, isDate, localDate as lo
 import { parseLatLon, distance } from './geo.js';
 import { geocode, addressLine, splitAddress } from './geocode.js';
 import { readTable } from './xlsx.js';
+import { tariffsView, pricesView, foldersView } from './prijzen.js';
+import { invoiceView, postCalcView } from './factuur.js';
 import { workTypesOf, DEFAULT_WORK_TYPES, LOAD_WORK_TYPE, similarTo, workTypeOptions, newProjectDialog } from './projects.js';
 import { todoToConfirm, todoItems } from './todo.js';
 import { weekStart, weekNumber, monthDays, shiftMonth, isoDay, holidayName } from './periods.js';
@@ -162,7 +164,7 @@ export class Admin {
   groupOf(tab) {
     if (['overzicht', 'planning'].includes(tab)) return 'agenda';
     if (tab === 'todo' || tab === 'nieuw') return 'projecten';
-    if (tab === 'export') return 'facturatie';
+    if (['export', 'prijzen', 'bijlage', 'nacalculatie'].includes(tab)) return 'facturatie';
     return 'instellingen';
   }
 
@@ -178,16 +180,20 @@ export class Admin {
     if (tab !== 'overzicht') clearInterval(this.ovTimer);
     if (tab !== 'instellingen') this.setPage = '';
     const titles = { nieuw: 'Te bevestigen', customers: 'Klanten', projects: 'Projecten', sites: 'Locaties', workTypes: 'Soorten werk', articles: 'Artikels',
-      employees: 'Werknemers', leveranciers: 'Leveranciers', andere: 'Andere', badges: 'Badges', toestellen: 'Toestellen', export: 'Facturatie' };
+      employees: 'Werknemers', leveranciers: 'Leveranciers', andere: 'Andere', badges: 'Badges', toestellen: 'Toestellen', export: 'Facturatie', tarieven: 'Tarieven', prijzen: 'Prijslijsten en marges', mappen: 'OneDrive-mappen', bijlage: 'Factuurbijlage', nacalculatie: 'Nacalculatie' };
     // een lijst uit Instellingen: terugknop linksboven
     const sub = this.groupOf(tab) === 'instellingen' && tab !== 'instellingen';
     el.innerHTML = `${sub ? `<a class="ios-back" href="#beheer/instellingen"><span aria-hidden="true">‹</span> Instellingen</a><h1 class="page-title">${esc(titles[tab] ?? '')}</h1>`
       : tab === 'nieuw' ? `<a class="ios-back" href="#beheer/todo"><span aria-hidden="true">‹</span> Projecten</a><h1 class="page-title">${titles[tab]}</h1>`
+      : ['prijzen', 'bijlage', 'nacalculatie'].includes(tab) ? `<a class="ios-back" href="#beheer/export"><span aria-hidden="true">‹</span> Facturatie</a><h1 class="page-title">${titles[tab]}</h1>`
       : titles[tab] && tab === 'export' ? `<h1 class="page-title">${titles[tab]}</h1>` : ''}<div id="adminView"></div>`;
     const view = el.querySelector('#adminView');
     const fn = {
       overzicht: this.overview, nieuw: this.review, badges: this.badgesView, planning: this.planning, toestellen: this.devices,
       leveranciers: (v) => this.badgeGroupView(v, 'leverancier'), andere: (v) => this.badgeGroupView(v, 'andere'), export: this.exportView, instellingen: this.settings,
+      tarieven: (v) => tariffsView(v, this.ctx), prijzen: (v) => pricesView(v, this.ctx), mappen: (v) => foldersView(v, this.ctx),
+      bijlage: (v) => invoiceView(v, this.ctx, { loadRegs: (from, to) => this.loadRegs(from, to) }),
+      nacalculatie: (v) => postCalcView(v, this.ctx, { loadRegs: (from, to) => this.loadRegs(from, to) }),
       // Projecten: zelfde scherm als de werknemer, met bovenaan de afgevinkte puntjes om te bevestigen
       todo: (v) => { this.ctx.store.sync([PATHS.todos]).catch(() => {}).then(() => this.projectsView(v)); },
     }[tab];
@@ -1429,7 +1435,10 @@ export class Admin {
         accB = gs.B ? { name: gs.B.email ?? 'Google-account', username: gs.B.email ?? '' } : null;
       } catch { accB = null; }
     }
-    view.innerHTML = `<section class="card">
+    view.innerHTML = `${iosGroup([
+        iosRow({ icon: '🧾', color: '#ff3b30', label: 'Factuurbijlage maken', sub: 'projecten in regie · uren, verplaatsing en materiaal met prijzen', href: '#beheer/bijlage' }),
+        iosRow({ icon: '📊', color: '#5856d6', label: 'Nacalculatie', sub: 'projecten op offerte · regie tegenover offertebedrag', href: '#beheer/nacalculatie' }),
+      ])}<section class="card">
       <h2>Export naar de facturatie${info('Enkel bevestigde dagen. Het Excel-bestand bevat: per project (uren, km, materiaal), materiaal, uren in detail, per werknemer per dag (voor het loon) en de dagen die nog niet bevestigd zijn.')}</h2>
       <div class="form-grid">
         <label><span>Van</span><input type="date" id="exFrom" value="${first}"></label>
@@ -1443,7 +1452,12 @@ export class Admin {
           : `<button class="primary" data-act="loginB">Verbinden met ${esc(billName)}</button>`}
         <button class="secondary" data-act="download">Enkel downloaden</button>
       </div>
-      <div id="exOut"></div></section>`;
+      <div id="exOut"></div></section>
+      ${iosGroup([
+        iosRow({ icon: '🏷', color: '#ff9500', label: 'Prijslijsten en marges', sub: 'Cebeo, ATS, … · marge per artikel', href: '#beheer/prijzen' }),
+        iosRow({ icon: '💶', color: '#34c759', label: 'Tarieven', sub: 'uurtarieven, verplaatsing, km, standaardmarge', href: '#beheer/tarieven' }),
+        iosRow({ icon: '📁', color: '#0078d4', label: 'OneDrive-mappen', sub: 'facturen, offertes, prijzen', href: '#beheer/mappen' }),
+      ], { header: 'Prijzen en mappen (enkel beheer)' })}`;
     const out = view.querySelector('#exOut');
     const make = async () => {
       const from = view.querySelector('#exFrom').value;
@@ -1544,6 +1558,10 @@ export class Admin {
           iosRow({ icon: '🪪', color: '#8e8e93', label: 'Badges', href: '#beheer/badges' }),
           iosRow({ icon: '📱', color: '#8e8e93', label: 'Toestellen', href: '#beheer/toestellen' }),
         ], { header: 'Personeel' })}
+        ${iosGroup([
+          iosRow({ icon: '💶', color: '#34c759', label: 'Tarieven', href: '#beheer/tarieven' }),
+          iosRow({ icon: '📁', color: '#0078d4', label: 'OneDrive-mappen', sub: 'facturen, offertes, prijzen', href: '#beheer/mappen' }),
+        ], { header: 'Facturatie' })}
         ${iosGroup([
           google ? iosRow({ icon: '☁', color: '#34c759', label: 'Google Drive', value: esc(gs?.A?.email ?? (gs ? 'niet gekoppeld' : '')), act: 'page:google' }) : '',
           this.ctx.storage !== 'test' ? iosRow({ icon: '☁', color: '#0078d4', label: 'OneDrive', value: esc(ms?.M?.email ?? (ms ? 'niet gekoppeld' : '')), act: 'page:onedrive' }) : '',
