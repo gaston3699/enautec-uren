@@ -110,7 +110,7 @@ function enhance(sel) {
     list.hidden = false;
     // genoeg plaats onder? anders boven openen
     const r = input.getBoundingClientRect();
-    wrap.classList.toggle('up', r.bottom + 260 > window.innerHeight && r.top > 280);
+    wrap.classList.toggle('up', r.bottom + 240 > window.innerHeight && r.top > 250);
   };
   const hide = () => {
     if (!open) return;

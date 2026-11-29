@@ -14,7 +14,8 @@ import { parseNeedLine } from './needs.js';
 let tab = 'actueel';      // offerte | actueel | stock
 let query = '';
 let openPid = null;       // project dat openstaat (accordeon)
-let adminMode = false;    // beheer: afgevinkte puntjes en nieuwe projecten bevestigen
+let doneOpen = false;     // groep "Afgewerkte offertes" open
+let adminMode = false;   // beheer: afgevinkte puntjes en nieuwe projecten bevestigen
 
 const when = (ts) => (ts ? fmtDate(localDate(ts), { day: 'numeric', month: 'short' }) : '');
 const nameOf = (m, u) => alive(m.employees).find((e) => e.username === u)?.name ?? u ?? '';
@@ -333,7 +334,7 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       if (!pid) return;
       confirmDialog({ title: 'Offerte aanvaard?', text: 'Ze komt bij Actueel als project op offerte, met alle puntjes, materiaal en foto\'s.', ok: 'Aanvaarden', cancel: 'Annuleren' }).then((ok) => {
         if (!ok) return;
-        ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { const p = mm.projects.find((x) => x.id === pid); if (p) { delete p.stage; Object.assign(p, { billing: 'offerte', updated: Date.now() }); } });
+        ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { const p = mm.projects.find((x) => x.id === pid); if (p) { delete p.stage; delete p.offer_done; Object.assign(p, { billing: 'offerte', updated: Date.now() }); } });
         tab = 'actueel'; openPid = pid;
         toast('Offerte aanvaard: nu bij Actueel', 'ok');
         redraw();
@@ -386,6 +387,16 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       changeTodos(ctx, (doc) => { const x = doc.items.find((i) => i.id === id); if (x) Object.assign(x, on ? { done: true, done_by: me, done_at: Date.now(), ...(self ? { confirmed: true, confirmed_by: me, confirmed_at: Date.now() } : {}) } : { done: false, done_by: null, done_at: null }, { updated: Date.now() }); });
       if (on) toast(self ? 'Afgevinkt' : 'Afgevinkt: de beheerder bevestigt nog', 'ok');
       setTimeout(redraw, on ? 600 : 0);
+      return;
+    }
+    if (a === 'offer-done') {
+      // offerte afgewerkt (opgemaakt, nog niet verkocht): naar de groep onderaan, of terug
+      const pid = t.closest('[data-project]')?.dataset.project;
+      const on = t.checked;
+      if (!pid) return;
+      ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { const p = mm.projects.find((x) => x.id === pid); if (p) Object.assign(p, { offer_done: on ? Date.now() : null, updated: Date.now() }); });
+      toast(on ? 'Afgewerkt: staat bij "Afgewerkte offertes"' : 'Terug bij de offertes', 'ok');
+      setTimeout(redraw, on ? 400 : 0);
       return;
     }
     if (a === 'stock-ordered' || a === 'stock-in') {
@@ -499,25 +510,35 @@ export function renderProjects(el, { ctx, admin = false }) {
     // zonder zoeken: enkel projecten waar iets te doen is (puntjes, materiaal, ingepland) of die nieuw zijn
     const relevant = (p) => offer || p.id === openPid || items.some((t) => t.projectId === p.id && !t.confirmed && !isStock(t))
       || projectNeedLines(planning, p.id, { from: t0 }).length || plannedFrom.has(p.id) || (p.created_at ?? 0) > recent;
-    const rows = list.map((p) => ({ id: p.id, label: labelOf(m, p.id), rel: relevant(p) }));
-    if (offer && items.some((t) => t.projectId === OFFER && !t.confirmed)) rows.push({ id: OFFER, label: labelOf(m, OFFER), rel: true });
+    const rows = list.map((p) => ({ id: p.id, label: labelOf(m, p.id), rel: relevant(p), done: offer && !!p.offer_done }));
     const nextPlan = new Map();
     for (const it of alive(planning.items)) if (it.date >= t0 && (!nextPlan.has(it.projectId) || it.date < nextPlan.get(it.projectId))) nextPlan.set(it.projectId, it.date);
     for (const r of rows) { r.conf = adminMode ? toConfirmOf(ctx, r.id) : 0; r.next = nextPlan.get(r.id) ?? null; if (r.conf) r.rel = true; }
     rows.sort((a, b) => (b.conf > 0) - (a.conf > 0) || (a.next ? 0 : 1) - (b.next ? 0 : 1) || (a.next && b.next ? a.next.localeCompare(b.next) : 0) || a.label.localeCompare(b.label, 'nl'));
-    body = rows.length ? `<div class="todo-groups">${rows.map((r) => {
+    const rowHtml = (r) => {
       const isOpen = r.id === openPid;
       const nt = todosOf(ctx, r.id).filter((t) => !t.done).length;
       const nn = projectNeedLines(planning, r.id, { from: t0 }).length;
+      const nextLbl = r.next ? fmtDate(r.next, { weekday: 'short', day: 'numeric', month: 'short' }) : '';
       const head = `<button type="button" class="todo-head-btn" data-act="fold" aria-expanded="${isOpen}">
-          <span class="todo-pname">${esc(r.label)}</span>${r.conf ? `<i class="nav-badge inline" title="Te bevestigen">${r.conf}</i>` : ''}${r.next ? `<small class="pp-next muted">${esc(fmtDate(r.next, { weekday: 'short', day: 'numeric', month: 'short' }))}</small>` : ''}${nn ? `<span class="todo-count" title="Materiaal nodig">🧰 ${nn}</span>` : ''}${nt ? `<span class="todo-count" title="Open puntjes">${nt}</span>` : ''}<span class="chev" aria-hidden="true">›</span></button>`;
-      // beheer: een project of offerte opzij vegen = verwijderen (niet de losse offerte-puntjes)
-      const canDel = adminMode && r.id !== OFFER;
-      return `<section class="todo-project ${isOpen ? 'open' : ''} ${r.conf ? 'pp-confirm' : ''}" data-project="${esc(r.id)}" data-label="${esc(r.label.toLowerCase())}" data-rel="${r.rel ? 1 : 0}">
-        ${canDel ? `<div class="mat-swipe can-swipe pp-proj-swipe" data-del-project="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Verwijderen</span><span>Verwijderen</span></span><div class="swipe-row">${head}</div></div>` : head}
+          <span class="todo-pname">${esc(r.label)}</span>${r.conf ? `<i class="nav-badge inline" title="Te bevestigen">${r.conf}</i>` : ''}${r.next ? `<small class="pp-next ${r.next === t0 ? 'today' : ''}" title="Ingepland">📅 ${esc(r.next === t0 ? 'vandaag' : nextLbl)}</small>` : ''}${nn ? `<span class="todo-count" title="Materiaal nodig">🧰 ${nn}</span>` : ''}${nt ? `<span class="todo-count" title="Open puntjes">${nt}</span>` : ''}<span class="chev" aria-hidden="true">›</span></button>`;
+      // beheer: offerte afvinken = afgewerkt (opgemaakt, nog niet verkocht)
+      const check = adminMode && offer ? `<input type="checkbox" class="round-check pp-offer-check" data-pp="offer-done" ${r.done ? 'checked' : ''} aria-label="Offerte afgewerkt">` : '';
+      const inner = check ? `<div class="pp-offer-head">${check}${head}</div>` : head;
+      // beheer: een project of offerte opzij vegen = verwijderen
+      return `<section class="todo-project ${isOpen ? 'open' : ''} ${r.conf ? 'pp-confirm' : ''} ${r.done ? 'pp-offer-done' : ''}" data-project="${esc(r.id)}" data-label="${esc(r.label.toLowerCase())}" data-rel="${r.rel ? 1 : 0}">
+        ${adminMode ? `<div class="mat-swipe can-swipe pp-proj-swipe" data-del-project="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Verwijderen</span><span>Verwijderen</span></span><div class="swipe-row">${inner}</div></div>` : inner}
         ${isOpen ? `<div class="pp-panel">${panelHtml(ctx, r.id)}</div>` : ''}
       </section>`;
-    }).join('')}</div><p class="muted small center" id="ppNoMatch" hidden>Geen project gevonden.</p>`
+    };
+    const openRows = rows.filter((r) => !r.done);
+    const doneRows = rows.filter((r) => r.done);
+    // afgewerkte offertes: onderaan in een eigen groep, standaard dicht
+    const doneHtml = doneRows.length ? `<details class="pp-done-group" ${doneOpen || doneRows.some((r) => r.id === openPid) ? 'open' : ''}>
+        <summary><span class="todo-pname">Afgewerkte offertes</span><span class="todo-count">${doneRows.length}</span></summary>
+        <p class="muted small pp-done-note">Opgemaakt, nog niet verkocht.</p>
+        <div class="todo-groups">${doneRows.map(rowHtml).join('')}</div></details>` : '';
+    body = rows.length ? `${openRows.length ? `<div class="todo-groups">${openRows.map(rowHtml).join('')}</div>` : ''}${doneHtml}<p class="muted small center" id="ppNoMatch" hidden>Geen project gevonden.</p>`
       : `<section class="card"><p class="muted">${offer ? 'Nog geen offertes. Tik op + om er een te maken.' : 'Nog geen projecten.'}</p></section>`;
   }
 
@@ -535,10 +556,20 @@ export function renderProjects(el, { ctx, admin = false }) {
     const q = query.trim().toLowerCase();
     let shown = 0;
     el.querySelectorAll('.todo-project').forEach((s) => { const hit = q ? s.dataset.label.includes(q) : s.dataset.rel === '1'; s.hidden = !hit; shown += hit; });
+    // afgewerkte offertes: bij zoeken open als er iets in gevonden wordt, anders weg
+    const dg = el.querySelector('.pp-done-group');
+    if (dg) {
+      const hits = dg.querySelectorAll('.todo-project:not([hidden])').length;
+      dg.hidden = !hits;
+      if (q && hits) dg.open = true;
+      else if (!q) dg.open = doneOpen || !!dg.querySelector(`.todo-project[data-project="${CSS.escape(openPid ?? '')}"]`);
+    }
     const nm = el.querySelector('#ppNoMatch');
     if (nm) nm.hidden = shown > 0;
   };
   filter();
+  const dg = el.querySelector('.pp-done-group');
+  if (dg) dg.querySelector('summary').onclick = () => { doneOpen = !dg.open; };
   const search = el.querySelector('#ppSearch');
   if (search) search.oninput = () => { query = search.value; filter(); };
 

@@ -346,7 +346,6 @@ export function renderTodo(el, { ctx, asAdmin = false, onChange = null }) {
       <h2 id="tnTitle">Nieuw puntje</h2>
       <select name="kind" aria-label="Soort" data-native>${Object.entries(TODO_KINDS).map(([k, l]) => `<option value="${k}" ${k === todoKind ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
       <span class="sel-plus"><select name="project" required aria-label="Project"><option value="">— kies een project —</option>
-        <option value="${OFFER}" ${todoKind === 'prijs' ? 'selected' : ''}>📄 Nog geen project (offerte)</option>
         <option value="${STOCK}">🛒 Stock / atelier (geen project)</option>
         ${sorted.map((p) => `<option value="${esc(p.id)}">${esc(label(p.id))}</option>`).join('')}
         <option value="__new">+ Nieuw project…</option></select>
@@ -364,12 +363,6 @@ export function renderTodo(el, { ctx, asAdmin = false, onChange = null }) {
     if (todoQuery.trim() && visible.length === 1) nf.elements.project.value = visible[0].dataset.project;
     const close = () => wrap.remove();
     wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.closest('[data-a="close"]')) close(); });
-    // offerte: nog geen project nodig (later toewijzen in het puntje)
-    nf.elements.kind.onchange = () => {
-      const pv = nf.elements.project.value;
-      if (nf.elements.kind.value === 'prijs' && !pv) nf.elements.project.value = OFFER;
-      if (nf.elements.kind.value !== 'prijs' && pv === OFFER) nf.elements.project.value = '';
-    };
     // nieuw project: via "+ Nieuw project…" in de lijst of het bolletje + ernaast
     const newProj = async () => {
       nf.elements.project.value = '';
