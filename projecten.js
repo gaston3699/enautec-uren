@@ -247,7 +247,20 @@ function usedHtml(rows, canEdit = () => false) {
     const g = groups.get(k);
     g.qty += Number(r.qty) || 0; g.rows.push(r);
   }
-  return `<div class="pp-used-list">${[...groups.values()].sort((a, b) => a.description.localeCompare(b.description, 'nl')).map((g) => `<details class="pp-used-row">
+  const fmtQty = (q) => String(Math.round(q * 100) / 100).replace('.', ',');
+  return `<div class="pp-used-list">${[...groups.values()].sort((a, b) => a.description.localeCompare(b.description, 'nl')).map((g) => {
+    // maar één keer ingegeven: het aantal meteen op de lijn aanpassen, de lijn opzij vegen = wissen
+    const r = g.rows.length === 1 ? g.rows[0] : null;
+    if (r) {
+      const who = `<small class="muted">${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))} · ${esc(r.who)}</small>`;
+      const photos = (r.photos ?? []).map((p) => ` <button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('');
+      if (r.id && canEdit(r.date)) {
+        return `<div class="mat-swipe can-swipe pp-used-one" data-owner="${esc(r.owner)}" data-date="${esc(r.date)}" data-used-id="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
+          <div class="swipe-row pp-used-single"><span>${esc(g.description)} ${who}${photos}</span><input class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" value="${r.qty ?? ''}" data-pp="used-qty" aria-label="Aantal"><span class="muted">${esc(r.unit ?? '')}</span></div></div>`;
+      }
+      return `<div class="pp-used-one"><div class="pp-used-single"><span>${esc(g.description)} ${who}${photos}</span><b>${fmtQty(Number(r.qty) || 0)}</b><span class="muted">${esc(r.unit ?? '')}</span></div></div>`;
+    }
+    return `<details class="pp-used-row">
       <summary><span>${esc(g.description)}</span><b>${String(Math.round(g.qty * 100) / 100).replace('.', ',')} ${esc(g.unit)}</b></summary>
       <ul>${g.rows.sort((a, b) => b.date.localeCompare(a.date)).map((r) => {
         const txt = `${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))} · ${esc(r.who)}`;
@@ -258,7 +271,8 @@ function usedHtml(rows, canEdit = () => false) {
             <div class="swipe-row pp-used-edit"><span>${txt}</span><input class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" value="${r.qty ?? ''}" data-pp="used-qty" aria-label="Aantal"><span class="muted">${esc(r.unit ?? '')}</span>${photos}</div></li>`;
         }
         return `<li>${txt} · ${esc(needLine(r))}${photos}</li>`;
-      }).join('')}</ul></details>`).join('')}</div>`;
+      }).join('')}</ul></details>`;
+  }).join('')}</div>`;
 }
 
 // ---------- Acties (projectpagina én Dag) ----------

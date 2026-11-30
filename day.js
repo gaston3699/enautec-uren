@@ -9,7 +9,7 @@ import { parseTime, weekStart, expectedMinutes, monthDays, holidayName } from '.
 import { trackHtml, legendHtml, counterHtml, hourRange, gapsOf, dayTotals, savedDays, CAT } from './report.js';
 import { needOf, needHtml, hue, LEAVE, routeUrl, addProjectNeed } from './calendar.js';
 import { parseNeedLine, needKey } from './needs.js';
-import { todoSectionHtml, usedSectionHtml, wireProjectPanel, deleteUsed } from './projecten.js';
+import { todoSectionHtml, wireProjectPanel, deleteUsed } from './projecten.js';
 
 const TRAVEL = new Set(['verplaatsing', 'woon-werk']);
 const WORKLIKE = new Set(['werk', 'atelier', 'leverancier']);
@@ -499,8 +499,7 @@ export function needCardsHtml(ctx, master, username, date, { startedAt = new Map
         ${fold(`dneed-${date}-${id}`, '🧰 Materiaal nodig', `${has ? needHtml(need, { checkable: !!ctx.checks }) : ''}
           <form class="need-add" data-p="${esc(id)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Toevoegen" aria-label="Mee te nemen toevoegen, bv. 2 st kabelgoot" autocomplete="off" enterkeyhint="next"></label></form>`,
           { open: needOpen(id), extra: `<span data-need-sum="${esc(id)}">${n ? `${n} mee te nemen` : ''}</span>`, cls: 'pp-sec pp-need-day' })}
-        ${id === LEAVE ? '' : todoSectionHtml(ctx, id, { key: `d-${date}-${id}` })}
-        ${id === LEAVE ? '' : usedSectionHtml(ctx, id, { key: `d-${date}-${id}` })}`;
+        ${id === LEAVE ? '' : todoSectionHtml(ctx, id, { key: `d-${date}-${id}` })}`;
       // de kaart zelf staat de hele dag open (dichtklappen kan)
       return `<section class="card day-need fold-card" style="--h:${hue(id)}" data-need-pid="${esc(id)}">${fold(`need-${date}-${id}`, title, body, { open: true })}</section>`;
     }).join('');
@@ -709,7 +708,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
         : `<select class="${WORKLIKE.has(s.kind) ? '' : 'full'} ${needsProject(s, master) ? 'bad' : ''}" data-f="projectId" aria-label="Project">${projectOptions(s.projectId, s.candidates)}</select>`}
         ${WORKLIKE.has(s.kind) ? `<select data-f="workType" aria-label="Type werk">${workTypeOptions(master, s.workType)}</select>` : ''}</div>`}
       ${readonly && s.workType ? `<div class="blk-msg muted">${esc(workTypeName(master, s.workType))}</div>` : ''}
-      ${matHosts.get(s.projectId) === i ? blockMaterial(s.projectId) : ''}
+      ${WORKLIKE.has(s.kind) && matHosts.has(s.projectId) ? blockMaterial(s.projectId) : ''}
       ${readonly ? '' : `<details class="blk-more-wrap" style="grid-column:1/-1" ${s.kind === 'onbekend' ? 'open' : ''}><summary class="small muted">Soort, opmerking, verwijderen</summary>
         <div class="blk-more">
           <select data-f="kind" aria-label="Soort">${kinds}</select>
@@ -765,7 +764,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       </div>
       ${s.kind === 'onbekend' && !readonly ? `<div class="blk-more"><select data-f="kind" aria-label="Wat gebeurde er">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}" ${k === s.kind ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>` : ''}
       ${readonly && s.workType ? `<div class="blk-msg muted">${esc(workTypeName(master, s.workType))}</div>` : ''}
-      ${matHosts.get(s.projectId) === i ? blockMaterial(s.projectId) : ''}
+      ${WORKLIKE.has(s.kind) && matHosts.has(s.projectId) ? blockMaterial(s.projectId) : ''}
       ${readonly ? '' : `<details class="blk-more-wrap"><summary class="small muted">Soort werk, opmerking, verwijderen</summary>
         <div class="blk-more">
           ${work ? `<select data-f="workType" aria-label="Soort werk">${workTypeOptions(master, s.workType)}</select>` : ''}
@@ -853,7 +852,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     // inklapbaar (aantal in de titel); bij het invullen open, bevestigd = dicht
     const own = ownMat ? items.filter(({ m }) => m.own).length : 0;
     const extra = items.length ? `${items.length} artikel${items.length === 1 ? '' : 's'}${own ? ` · ${own} eigen` : ''}` : '';
-    const body = `${ownMat ? '<p class="mat-own-hint muted small">Vinkje = eigen materiaal (reken je zelf aan)</p>' : ''}${items.map(({ m, i }) => matHtml(m, i)).join('')}
+    const body = `${ownMat ? '<p class="mat-own-hint muted small">Tik op <b>eigen</b> bij materiaal dat je zelf aanrekent</p>' : ''}${items.map(({ m, i }) => matHtml(m, i)).join('')}
       ${readonly ? '' : addMatHtml(pid)}`;
     return `<div class="blk-mat">${fold(`mat-${date}-${pid}`, '🧰 Gebruikt materiaal', body, { open: !readonly, extra, cls: 'mat-fold' })}</div>`;
   }
@@ -928,7 +927,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     const blocks = merged ? employeeBlocks(segs, rules).groups : order.map(({ i }) => ({ main: i, members: [i], pauses: [] }));
     if (merged && !readonly) for (const g of blocks) for (const k of g.members) if (k !== g.main && TRAVEL.has(segs[k].kind)) segs[k].projectId = segs[g.main].projectId;
     const shown = blocks.map((g) => ({ g, s: { ...segs[g.main], start: segs[g.members[0]].start, end: segs[g.members.at(-1)].end } }));
-    // materiaal komt in het eerste blok van zijn project
+    // materiaal staat bij elke regel van zijn project (bij meerdere regels: overal dezelfde lijst)
     matHosts = new Map();
     for (const { g, s } of shown) if (WORKLIKE.has(s.kind) && s.projectId && !matHosts.has(s.projectId)) matHosts.set(s.projectId, g.main);
     // onderaan: de echte opsplitsing (ritten, werk en pauze apart)
@@ -1089,6 +1088,20 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     box?.focus(); box?.select();
   }
 
+  /** Hetzelfde materiaal staat bij elke regel van het project: de andere kopieën meteen gelijkzetten */
+  const syncMat = (m) => {
+    for (const o of el.querySelectorAll(`.mat[data-m="${m.dataset.m}"]`)) {
+      if (o === m) continue;
+      for (const f of ['description', 'qty', 'unit']) {
+        const src = m.querySelector(`[data-mf=${f}]`);
+        const dst = o.querySelector(`[data-mf=${f}]`);
+        if (src && dst && dst.value !== src.value) dst.value = src.value;
+      }
+      const nm = o.querySelector('.mat-name');
+      if (nm) nm.textContent = m.querySelector('[data-mf=description]')?.value ?? '';
+    }
+  };
+
   el.oninput = (e) => {
     const m = e.target.closest('.mat');
     if (m && e.target.dataset.mf === 'description') {
@@ -1103,6 +1116,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
         m.querySelector('[data-mf=unit]').value = item.unit ?? '';
       } else item.articleId = null;
       persistMaterial();
+      syncMat(m);
     }
     if (e.target.classList.contains('t')) e.target.classList.remove('auto', 'bad');
   };
@@ -1236,6 +1250,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       const item = material[Number(m.dataset.m)];
       item[t.dataset.mf] = t.dataset.mf === 'qty' ? (t.value === '' ? null : Number(t.value)) : t.value || null;
       persistMaterial();
+      syncMat(m);
       if (t.dataset.mf === 'projectId') draw();
     }
   };
@@ -1267,6 +1282,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
 
   // Enter in een tijdveld = naar het volgende tijdveld
   el.onkeydown = (e) => {
+    if (e.key === 'Enter' && e.target.closest('.mat') && !readonly) return matEnter(e);
     if (e.key !== 'Enter' || !e.target.classList.contains('t')) return;
     e.preventDefault();
     const all = [...el.querySelectorAll('input.t')];
@@ -1278,6 +1294,38 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       n?.focus(); n?.select?.();
     }, 0);
   };
+
+  /**
+   * Enter bij gebruikt materiaal: artikel → aantal (geselecteerd, meteen het getal typen);
+   * aantal of eenheid → nieuwe lege lijn in hetzelfde blok, met de cursor in het artikel.
+   * Hetzelfde materiaal kan bij meerdere regels staan: daarom het blok onthouden.
+   */
+  function matEnter(e) {
+    const t = e.target;
+    const row = t.closest('.mat');
+    if (!t.matches('input')) return;
+    e.preventDefault();
+    const hosts = () => [...el.querySelectorAll('.blk-mat, .mat-proj-group')];
+    const hostIdx = hosts().indexOf(t.closest('.blk-mat, .mat-proj-group'));
+    const inHost = (sel) => { const h = hosts()[hostIdx]; return h?.querySelector(sel) ?? el.querySelector(sel); };
+    const i = Number(row.dataset.m);
+    if (t.classList.contains('mat-desc')) {
+      // eerst de keuze in de lijst laten verwerken (die kan het scherm opnieuw tekenen)
+      setTimeout(() => {
+        const q = inHost(`.mat[data-m="${i}"] .mat-qty`);
+        q?.focus();
+        const selAll = () => { try { q.setSelectionRange(0, q.value.length); } catch { q?.select?.(); } };
+        setTimeout(selAll, 0);
+      }, 0);
+      return;
+    }
+    // aantal of eenheid: bewaren en een nieuwe lijn
+    t.dispatchEvent(new Event('change', { bubbles: true }));
+    const item = material[i];
+    material.push({ id: uid(), description: '', qty: 1, unit: '', projectId: item?.projectId ?? null, articleId: null });
+    persistMaterial(); draw();
+    inHost(`.mat[data-m="${material.length - 1}"] .mat-desc`)?.focus();
+  }
 
   /** Materiaal wissen (na vegen); even terugzetten kan via de melding */
   function delMat(i) {

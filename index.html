@@ -562,9 +562,15 @@ main:has(.plan-admin) { max-width: 1400px; }
   .mat:hover .mat-del-a11y { opacity: .8; }
 }
 /* zelfstandige: vinkje "eigen materiaal" achter de regel */
-.mat:has(.mat-own) { grid-template-columns: 1fr 3.6em 3em 30px; }
-.mat-own { width: 26px; height: 26px; min-height: 0 !important; padding: 0 !important; border-radius: 50% !important; border: 1.5px solid var(--muted) !important; background: transparent !important; color: transparent; display: grid; place-items: center; font-size: 14px; font-weight: 700; opacity: .6; cursor: pointer; }
-.mat-own.on { background: var(--accent) !important; border-color: var(--accent) !important; color: #fff; opacity: 1; }
+.mat:has(.mat-own) { grid-template-columns: 1fr 3.6em 3em 58px; }
+@media (hover: hover) and (pointer: fine) { .mat:has(.mat-own) { grid-template-columns: 1fr 3.6em 3em 58px 28px; } }
+.mat-own { width: 56px; height: 28px; min-height: 0 !important; padding: 0 !important; border-radius: 14px !important; border: 1.5px solid var(--muted) !important; background: transparent !important; color: var(--muted); display: grid; place-items: center; font-size: 13px; font-weight: 600; cursor: pointer; }
+.mat-own.on { background: var(--accent) !important; border-color: var(--accent) !important; color: #fff; }
+/* Materiaal gebruikt (projectpagina): één keer ingegeven = aantal meteen op de lijn */
+.pp-used-one { border-bottom: .5px solid var(--line); }
+.pp-used-single { display: grid; grid-template-columns: 1fr 4em 2.4em; align-items: center; gap: 6px; padding: 4px 0; background: var(--surface); }
+.pp-used-single > span:first-child small { display: block; font-size: 12px; }
+.pp-used-single > b { text-align: right; font-weight: 600; padding-right: 4px; }
 .mat-own-hint { margin: 0 0 2px; }
 .blk-mat .mat-fold { border: 0; background: none; margin: 0; padding: 0; }
 .blk-mat .mat-fold > summary { padding: 6px 0; }

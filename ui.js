@@ -191,10 +191,10 @@ export function matRowHtml({ desc = '', qty = '', unit = '', list = '', idx = ''
   const f = (k) => (mf ? ` data-mf="${k}"` : '');
   return `<div class="mat-swipe${readonly ? '' : ' can-swipe'}${cls ? ` ${cls}` : ''}" data-m="${idx}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
     <div class="mat" data-m="${idx}">
-    <label class="mat-name-cell"><span class="mat-name" aria-hidden="true">${esc(desc ?? '')}</span><input class="mat-desc${cls === 'need-row' ? ' nd-desc' : ''}"${list ? ` list="${list}"` : ''}${f('description')} placeholder="Artikel of omschrijving" value="${esc(desc ?? '')}" aria-label="Artikel" autocomplete="off" ${dis}></label>
+    <label class="mat-name-cell"><span class="mat-name" aria-hidden="true">${esc(desc ?? '')}</span><input class="mat-desc${cls === 'need-row' ? ' nd-desc' : ''}"${list ? ` list="${list}"` : ''}${f('description')} placeholder="Artikel of omschrijving" enterkeyhint="next" value="${esc(desc ?? '')}" aria-label="Artikel" autocomplete="off" ${dis}></label>
     <input class="mat-qty${cls === 'need-row' ? ' nd-qty' : ''}" type="number" inputmode="decimal" step="any" min="0"${f('qty')} placeholder="1" value="${qty ?? ''}" aria-label="Aantal" ${dis}>
     <input class="mat-unit${cls === 'need-row' ? ' nd-unit' : ''}"${f('unit')} placeholder="st" value="${esc(unit ?? '')}" aria-label="Eenheid" ${dis}>
-    ${own === null ? '' : `<button type="button" class="mat-own${own ? ' on' : ''}" data-act="own-mat" aria-pressed="${own ? 'true' : 'false'}" title="Eigen materiaal (zelf aangerekend)" aria-label="Eigen materiaal" ${dis}><span aria-hidden="true">✓</span></button>`}
+    ${own === null ? '' : `<button type="button" class="mat-own${own ? ' on' : ''}" data-act="own-mat" aria-pressed="${own ? 'true' : 'false'}" title="Eigen materiaal (zelf aangerekend)" aria-label="Eigen materiaal" ${dis}><span aria-hidden="true">${own ? '✓ eigen' : 'eigen'}</span></button>`}
     ${readonly ? '' : `<button type="button" class="mat-del-a11y" data-act="${del}" aria-label="Verwijderen" tabindex="-1">✕</button>`}
     ${extra}
   </div></div>`;

@@ -436,6 +436,37 @@ function setNav(active) {
   }
 }
 
+// ---------- Scrollpositie bewaren (slaapstand, app door de gsm afgesloten) ----------
+const SCROLL = 'enautec.scroll';
+/** Hetzelfde scherm? (#dag en #dag/<vandaag> zijn hetzelfde) */
+function scrollKey() {
+  const h = location.hash || '#dag';
+  return h === `#dag/${today()}` ? `#dag|${today()}` : h === '#dag' ? `#dag|${today()}` : h;
+}
+let scrollTimer = null;
+function saveScroll() {
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => lsSet(SCROLL, { key: scrollKey(), y: Math.round(window.scrollY), ts: Date.now() }), 250);
+}
+/**
+ * Na het opnieuw tekenen terug naar y. Het scherm laadt soms in stappen (eerst de bewaarde
+ * gegevens, dan wat van de server komt): daarom een paar seconden blijven bijzetten, tot je zelf scrolt.
+ */
+function keepScroll(y) {
+  if (!(y > 0)) return;
+  const key = scrollKey();
+  const until = Date.now() + 3000;
+  let stop = false;
+  const off = () => { stop = true; for (const t of ['touchstart', 'wheel', 'keydown', 'mousedown']) window.removeEventListener(t, off, true); };
+  for (const t of ['touchstart', 'wheel', 'keydown', 'mousedown']) window.addEventListener(t, off, true);
+  const tick = () => {
+    if (stop || Date.now() > until || scrollKey() !== key) return off();
+    if (Math.abs(window.scrollY - y) > 2) window.scrollTo(0, y);
+    setTimeout(tick, 100);
+  };
+  tick();
+}
+
 function route() {
   const [view = '', ...rest] = location.hash.slice(1).split('/');
   if (!driveA) return viewWelcome();
@@ -1492,6 +1523,7 @@ async function start() {
     if (['', 'dag', 'agenda', 'planning', 'overzicht'].includes(v) && !(v === 'dag' && extra)) history.replaceState(null, '', `${location.pathname}${location.search}#dag`);
   }
   window.addEventListener('hashchange', route);
+  const lastScroll = lsGet(SCROLL);
   // Staan de gegevens al op dit toestel: meteen tonen en op de achtergrond bijwerken
   // (wat binnenkomt, ververst het scherm vanzelf). Enkel de allereerste keer wachten.
   if (store.has(PATHS.master)) {
@@ -1503,6 +1535,9 @@ async function start() {
     if (GOOGLE && store.status === 'login' && !device()?.session && !adminKey()) { viewWelcome(); return; }
     route();
   }
+  // de app was afgesloten (bv. lang in slaapstand): terug naar dezelfde plek op hetzelfde scherm
+  if (lastScroll && Date.now() - lastScroll.ts < 2 * 3600000 && scrollKey() === lastScroll.key) keepScroll(lastScroll.y);
+  window.addEventListener('scroll', saveScroll, { passive: true });
   refreshMe().then(offerPasswordChange).then(() => ensureDevice()).catch(() => {});
 
   setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 60000);
@@ -1511,7 +1546,7 @@ async function start() {
     rawCache.clear();
     syncNow();
     // terug in de app op het dagscherm: meteen de nieuwste badges en locaties tonen
-    if (location.hash.slice(1).split('/')[0] === 'dag' || location.hash === '' || location.hash === '#') route();
+    if (location.hash.slice(1).split('/')[0] === 'dag' || location.hash === '' || location.hash === '#') { const y = window.scrollY; route(); keepScroll(y); }
   });
   window.addEventListener('online', syncNow);
   $status.onclick = () => {
