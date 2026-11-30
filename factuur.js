@@ -139,12 +139,12 @@ const loadScript = (src) => new Promise((ok, fail) => {
   s.onload = ok; s.onerror = () => fail(new Error('PDF-module kon niet geladen worden (internet nodig).'));
   document.head.append(s);
 });
-async function loadPdf() {
+export async function loadPdf() {
   if (!window.jspdf) await loadScript(JSPDF);
   if (!window.jspdf.jsPDF.API.autoTable) await loadScript(AUTOTABLE);
   return window.jspdf.jsPDF;
 }
-async function logoPng() {
+export async function logoPng() {
   try {
     const img = new Image();
     img.src = './logo.svg';

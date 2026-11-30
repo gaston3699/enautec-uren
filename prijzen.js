@@ -232,6 +232,7 @@ export async function tariffsView(view, ctx) {
         <label style="grid-column:1/-1"><span>Adres</span><textarea name="co_address" rows="2" placeholder="Straat nr&#10;Postcode Gemeente">${esc(cfg.company?.address ?? '')}</textarea></label>
         <label><span>Telefoon</span><input name="co_phone" value="${esc(cfg.company?.phone ?? '')}" autocomplete="off"></label>
         <label><span>E-mail</span><input name="co_email" value="${esc(cfg.company?.email ?? '')}" autocomplete="off"></label>
+        <label><span>Website</span><input name="co_web" value="${esc(cfg.company?.web ?? '')}" placeholder="www.enautec.be" autocomplete="off"></label>
       </div></section>
     <div class="row"><button class="primary">Opslaan</button></div></form>
     <p class="muted small">Bewaard op OneDrive (${esc(book.folder)}), enkel voor het beheer.</p>`;
@@ -248,7 +249,7 @@ export async function tariffsView(view, ctx) {
         c.travel = num(f.travel.value);
         c.km = num(f.km.value);
         c.margin = num(f.margin.value) ?? 0;
-        c.company = { name: f.co_name.value.trim(), vat: f.co_vat.value.trim(), address: f.co_address.value.trim(), phone: f.co_phone.value.trim(), email: f.co_email.value.trim() };
+        c.company = { name: f.co_name.value.trim(), vat: f.co_vat.value.trim(), address: f.co_address.value.trim(), phone: f.co_phone.value.trim(), email: f.co_email.value.trim(), web: f.co_web.value.trim() };
       });
       toast('Tarieven bewaard', 'ok');
     } catch (err) { toast(err.message, 'err'); }

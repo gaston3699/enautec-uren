@@ -8,6 +8,7 @@ import { geocode, addressLine, splitAddress } from './geocode.js';
 import { readTable } from './xlsx.js';
 import { tariffsView, pricesView, foldersView } from './prijzen.js';
 import { invoiceView, postCalcView } from './factuur.js';
+import { offersView } from './offerte.js';
 import { workTypesOf, DEFAULT_WORK_TYPES, LOAD_WORK_TYPE, similarTo, workTypeOptions, newProjectDialog } from './projects.js';
 import { todoToConfirm, todoItems } from './todo.js';
 import { weekStart, weekNumber, monthDays, shiftMonth, isoDay, holidayName } from './periods.js';
@@ -165,6 +166,7 @@ export class Admin {
     if (['overzicht', 'planning'].includes(tab)) return 'agenda';
     if (tab === 'todo' || tab === 'nieuw') return 'projecten';
     if (['export', 'prijzen', 'bijlage', 'nacalculatie'].includes(tab)) return 'facturatie';
+    if (tab === 'offertes') return 'offertes';
     return 'instellingen';
   }
 
@@ -174,25 +176,27 @@ export class Admin {
     return { projecten: todoToConfirm(this.ctx) + this.pendingCount(), instellingen: 0 };
   }
 
-  render(el, tab = 'planning') {
+  render(el, tab = 'planning', subId = '') {
     this.el = el;
     this.tab = tab;
     if (tab !== 'overzicht') clearInterval(this.ovTimer);
     if (tab !== 'instellingen') this.setPage = '';
     const titles = { nieuw: 'Te bevestigen', customers: 'Klanten', projects: 'Projecten', sites: 'Locaties', workTypes: 'Soorten werk', articles: 'Artikels',
-      employees: 'Werknemers', leveranciers: 'Leveranciers', andere: 'Andere', badges: 'Badges', toestellen: 'Toestellen', export: 'Facturatie', tarieven: 'Tarieven', prijzen: 'Prijslijsten en marges', mappen: 'OneDrive-mappen', bijlage: 'Factuurbijlage', nacalculatie: 'Nacalculatie' };
+      employees: 'Werknemers', leveranciers: 'Leveranciers', andere: 'Andere', badges: 'Badges', toestellen: 'Toestellen', export: 'Facturatie', tarieven: 'Tarieven', prijzen: 'Prijslijsten en marges', mappen: 'OneDrive-mappen', bijlage: 'Factuurbijlage', nacalculatie: 'Nacalculatie', offertes: 'Offertes' };
     // een lijst uit Instellingen: terugknop linksboven
     const sub = this.groupOf(tab) === 'instellingen' && tab !== 'instellingen';
     el.innerHTML = `${sub ? `<a class="ios-back" href="#beheer/instellingen"><span aria-hidden="true">‹</span> Instellingen</a><h1 class="page-title">${esc(titles[tab] ?? '')}</h1>`
       : tab === 'nieuw' ? `<a class="ios-back" href="#beheer/todo"><span aria-hidden="true">‹</span> Projecten</a><h1 class="page-title">${titles[tab]}</h1>`
       : ['prijzen', 'bijlage', 'nacalculatie'].includes(tab) ? `<a class="ios-back" href="#beheer/export"><span aria-hidden="true">‹</span> Facturatie</a><h1 class="page-title">${titles[tab]}</h1>`
-      : titles[tab] && tab === 'export' ? `<h1 class="page-title">${titles[tab]}</h1>` : ''}<div id="adminView"></div>`;
+      : tab === 'offertes' && subId ? '<a class="ios-back" href="#beheer/offertes"><span aria-hidden="true">‹</span> Offertes</a>'
+      : titles[tab] && (tab === 'export' || tab === 'offertes') ? `<h1 class="page-title">${titles[tab]}</h1>` : ''}<div id="adminView"></div>`;
     const view = el.querySelector('#adminView');
     const fn = {
       overzicht: this.overview, nieuw: this.review, badges: this.badgesView, planning: this.planning, toestellen: this.devices,
       leveranciers: (v) => this.badgeGroupView(v, 'leverancier'), andere: (v) => this.badgeGroupView(v, 'andere'), export: this.exportView, instellingen: this.settings,
       tarieven: (v) => tariffsView(v, this.ctx), prijzen: (v) => pricesView(v, this.ctx), mappen: (v) => foldersView(v, this.ctx),
       bijlage: (v) => invoiceView(v, this.ctx, { loadRegs: (from, to) => this.loadRegs(from, to) }),
+      offertes: (v) => offersView(v, this.ctx, subId),
       nacalculatie: (v) => postCalcView(v, this.ctx, { loadRegs: (from, to) => this.loadRegs(from, to) }),
       // Projecten: zelfde scherm als de werknemer, met bovenaan de afgevinkte puntjes om te bevestigen
       todo: (v) => { this.ctx.store.sync([PATHS.todos]).catch(() => {}).then(() => this.projectsView(v)); },

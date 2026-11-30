@@ -411,7 +411,7 @@ function setNav(active) {
     const grp = String(active).split(':')[1] ?? 'agenda';
     const c = admin.counts();
     const items = [['beheer/planning', 'Agenda', '🗓️', 'agenda', 0], ['beheer/todo', 'Projecten', '📁', 'projecten', c.projecten],
-      ['beheer/export', 'Facturatie', '🧾', 'facturatie', 0], ['beheer/instellingen', 'Instellingen', '⚙', 'instellingen', c.instellingen]];
+      ['beheer/offertes', 'Offertes', '📝', 'offertes', 0], ['beheer/export', 'Facturatie', '🧾', 'facturatie', 0], ['beheer/instellingen', 'Instellingen', '⚙', 'instellingen', c.instellingen]];
     $nav.innerHTML = items.map(([href, label, icon, k, n]) => `<a href="#${href}" class="${k === grp ? 'active' : ''}"><span aria-hidden="true">${icon}</span>${label}${dot(n)}</a>`).join('');
     $nav.hidden = false;
   } else {
@@ -1425,7 +1425,7 @@ async function viewAdmin(tab, sub = '') {
     return viewMore(sub, { admin: true });
   }
   $main.innerHTML = '<div id="adminRoot"></div>';
-  admin.render($main.querySelector('#adminRoot'), tab);
+  admin.render($main.querySelector('#adminRoot'), tab, sub);
   // balk onderaan: de groep van dit tabblad actief, met de rode bolletjes
   setNav(`beheer:${admin.groupOf(tab)}`);
 }
