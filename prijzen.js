@@ -1,7 +1,7 @@
 // Tarieven, prijslijsten (Cebeo, ATS, eigen artikels) en marges. Enkel voor het beheer (Facturatie).
 // Alles staat op de OneDrive van het bedrijf, in de map "prijzen" (Instellingen → OneDrive-mappen),
 // via de server met beheerrecht. Prijzen komen nooit in de stamgegevens of op de toestellen van werknemers.
-import { esc, info, toast } from './ui.js';
+import { esc, info, toast, dropFile } from './ui.js';
 import { readTable } from './xlsx.js';
 import { workTypesOf, workTypeNoProject } from './projects.js';
 import { ConflictError } from './drive.js';
@@ -267,11 +267,12 @@ export async function pricesView(view, ctx) {
     const known = [...SUPPLIERS, ...Object.entries(cfg.suppliers).filter(([id]) => !SUPPLIERS.some((s) => s.id === id) && id !== OWN.id).map(([id, s]) => ({ id, name: s.name }))];
     const own = book.lists[OWN.id]?.items.length ?? 0;
     view.innerHTML = `<section class="card"><h2>Prijslijsten${info('Download je nettoprijzen bij de groothandel als Excel of CSV en lees ze hier in. Enkel de artikels in het bestand worden bijgewerkt of toegevoegd; de andere blijven staan. Je ziet eerst wat er verandert.')}</h2>
-      <ul class="pl-list">${known.map((s) => { const l = book.lists[s.id]; return `<li><b>${esc(s.name)}</b>
+      <p class="muted small">Sleep een prijslijst op de juiste leverancier, of tik op Inlezen…</p>
+      <ul class="pl-list">${known.map((s) => { const l = book.lists[s.id]; return `<li class="drop-zone-row"><b>${esc(s.name)}</b>
         <span class="muted small">${l ? `${l.items.length.toLocaleString('nl-BE')} artikels · bijgewerkt ${esc(dateOf(l.importedAt))}` : 'nog niet ingelezen'}</span>
         <label class="btn secondary small">Inlezen…<input type="file" hidden accept=".xlsx,.csv,.txt,text/csv" data-import="${esc(s.id)}" data-name="${esc(s.name)}"></label></li>`; }).join('')}
         <li><b>${OWN.name}</b><span class="muted small">${own ? `${own} artikel(s)` : 'zelf toegevoegd, zonder prijslijst'}</span><button type="button" class="btn secondary small" data-act="pl-add">＋ Artikel</button></li>
-        <li><span class="muted small">Andere leverancier</span><label class="btn link small">＋ Inlezen…<input type="file" hidden accept=".xlsx,.csv,.txt,text/csv" data-import="" data-name=""></label></li></ul>
+        <li class="drop-zone-row"><span class="muted small">Andere leverancier</span><label class="btn link small">＋ Inlezen…<input type="file" hidden accept=".xlsx,.csv,.txt,text/csv" data-import="" data-name=""></label></li></ul>
       <div id="plImport"></div></section>
     <section class="card"><h2>Artikels, prijzen en marges${info(`Zoek op artikelcode of omschrijving. Pas de nettoprijs of de marge aan per artikel. Een lege marge = de standaardmarge (${nl(cfg.margin ?? 0)} %, bij Instellingen → Tarieven). Een nieuwe prijslijst zet de prijs van de artikels in dat bestand terug op de lijstprijs.`)}</h2>
       <input type="search" id="plSearch" class="todo-search" placeholder="🔍 Zoek een artikel…" value="${esc(query)}" autocomplete="off" aria-label="Zoek een artikel">
@@ -324,6 +325,11 @@ export async function pricesView(view, ctx) {
       const file = inp.files[0];
       if (file) importFlow(view.querySelector('#plImport'), book, file, inp.dataset.import, inp.dataset.name, draw).catch((e) => toast(e.message, 'err'));
       inp.value = '';
+    });
+    // een bestand op een leverancier slepen = inlezen voor die leverancier
+    view.querySelectorAll('.drop-zone-row').forEach((li) => {
+      const inp = li.querySelector('[data-import]');
+      dropFile(li, (file) => importFlow(view.querySelector('#plImport'), book, file, inp.dataset.import, inp.dataset.name, draw).catch((e) => toast(e.message, 'err')));
     });
   };
   draw();

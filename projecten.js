@@ -252,7 +252,7 @@ function usedHtml(rows, canEdit = () => false) {
     // maar één keer ingegeven: het aantal meteen op de lijn aanpassen, de lijn opzij vegen = wissen
     const r = g.rows.length === 1 ? g.rows[0] : null;
     if (r) {
-      const who = `<small class="muted">${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))} · ${esc(r.who)}</small>`;
+      const who = `<small class="muted">${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))} · <span title="${esc(r.who)}">${esc(initials(r.who))}</span></small>`;
       const photos = (r.photos ?? []).map((p) => ` <button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('');
       if (r.id && canEdit(r.date)) {
         return `<div class="mat-swipe can-swipe pp-used-one" data-owner="${esc(r.owner)}" data-date="${esc(r.date)}" data-used-id="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
@@ -263,7 +263,7 @@ function usedHtml(rows, canEdit = () => false) {
     return `<details class="pp-used-row">
       <summary><span>${esc(g.description)}</span><b>${String(Math.round(g.qty * 100) / 100).replace('.', ',')} ${esc(g.unit)}</b></summary>
       <ul>${g.rows.sort((a, b) => b.date.localeCompare(a.date)).map((r) => {
-        const txt = `${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))} · ${esc(r.who)}`;
+        const txt = `${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))} · <span title="${esc(r.who)}">${esc(initials(r.who))}</span>`;
         const photos = (r.photos ?? []).map((p) => ` <button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('');
         // wie die dag aan het project werkte: aantal aanpassen en opzij vegen = wissen
         if (r.id && canEdit(r.date)) {

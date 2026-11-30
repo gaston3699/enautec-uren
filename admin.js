@@ -16,7 +16,7 @@ import { renderProjects } from './projecten.js';
 import { confirmDialog } from './update.js';
 import { trackHtml, dayTotals } from './report.js';
 import { hue } from './calendar.js';
-import { esc, uid, alive, byName, projectLabel, toast, copyText, sha256, personPickHtml, info, fold, iosGroup, iosRow, matRowHtml, matAddHtml, wireSwipe } from './ui.js';
+import { esc, uid, alive, byName, projectLabel, toast, copyText, sha256, personPickHtml, info, fold, iosGroup, iosRow, matRowHtml, matAddHtml, wireSwipe, dropFile } from './ui.js';
 
 /**
  * Wie badgede, volgens de tekst van Loxone:
@@ -239,7 +239,7 @@ export class Admin {
           <td class="actions"><button class="link" data-edit="${esc(r.id)}">Wijzig</button><button class="link danger" data-del="${esc(r.id)}">Verwijder</button></td></tr>`).join('')}</tbody></table></div>`, { extra: String(rows.length) })}
       </section>
       ${name === 'customers' ? `<section class="card fold-card" id="importCard">${fold('ent-customers-import', `Klanten importeren${info('Kies een Excel- (.xlsx) of CSV-bestand met kolommen zoals Naam, Adres, Postcode, Gemeente, Telefoonnummer, BTW-nummer (bv. de export uit de boekhouding). Bestaande klanten (zelfde btw-nummer of naam) worden bijgewerkt, niet dubbel gemaakt. Per klant met adres maakt de app een locatie en zoekt ze de coördinaten op.')}`, `
-        <input type="file" id="importFile" accept=".xlsx,.csv,text/csv">
+        <label class="drop-zone" id="importDrop"><span>📄 Sleep hier je Excel- of CSV-bestand, of <u>kies een bestand</u></span><input type="file" id="importFile" hidden accept=".xlsx,.csv,text/csv"></label>
         <div id="importOut"></div>`)}</section>` : ''}
       ${name === 'sites' ? '<div id="geoBox"></div>' : ''}`;
 
@@ -345,6 +345,7 @@ export class Admin {
     });
     if (name === 'customers') {
       view.querySelector('#importFile').onchange = (e) => { if (e.target.files[0]) this.importCustomers(view, e.target.files[0]); };
+      dropFile(view.querySelector('#importDrop'), (file) => this.importCustomers(view, file));
     }
     if (name === 'sites') this.geoMissingBox(view.querySelector('#geoBox'));
     form.querySelector('[data-act=genpw]')?.addEventListener('click', () => {

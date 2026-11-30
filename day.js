@@ -1105,6 +1105,16 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   el.oninput = (e) => {
     const m = e.target.closest('.mat');
     if (m && e.target.dataset.mf === 'description') {
+      // eerst het aantal typen: "25 " → 25 gaat naar het aantal en je typt verder aan het artikel
+      const pre = /^\s*(\d+(?:[.,]\d+)?)\s+(.*)$/.exec(e.target.value);
+      if (pre && !e.target.dataset.qtyFirst) {
+        const qty = Number(pre[1].replace(',', '.'));
+        material[Number(m.dataset.m)].qty = qty;
+        const q = m.querySelector('[data-mf=qty]');
+        if (q) q.value = String(qty);
+        e.target.value = pre[2];
+        e.target.dataset.qtyFirst = '1';
+      }
       const nm = e.target.previousElementSibling;
       if (nm?.classList.contains('mat-name')) nm.textContent = e.target.value;
       const art = articles.find((a) => a.name === e.target.value);
@@ -1309,7 +1319,8 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     const hostIdx = hosts().indexOf(t.closest('.blk-mat, .mat-proj-group'));
     const inHost = (sel) => { const h = hosts()[hostIdx]; return h?.querySelector(sel) ?? el.querySelector(sel); };
     const i = Number(row.dataset.m);
-    if (t.classList.contains('mat-desc')) {
+    // aantal al vooraan getypt ("25 xvb"): meteen een nieuwe lijn
+    if (t.classList.contains('mat-desc') && !t.dataset.qtyFirst) {
       // eerst de keuze in de lijst laten verwerken (die kan het scherm opnieuw tekenen)
       setTimeout(() => {
         const q = inHost(`.mat[data-m="${i}"] .mat-qty`);

@@ -200,6 +200,29 @@ export function matRowHtml({ desc = '', qty = '', unit = '', list = '', idx = ''
   </div></div>`;
 }
 
+/**
+ * Een bestand op een vak slepen (computer). Het vak licht op tijdens het slepen; bij loslaten
+ * krijgt onFile(file) het eerste bestand. Op de gsm blijft "Kies bestand" werken.
+ */
+export function dropFile(zone, onFile, { accept = /\.(xlsx|csv|txt)$/i } = {}) {
+  if (!zone) return;
+  let depth = 0;
+  const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+  zone.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; zone.classList.add('drop-on'); });
+  zone.addEventListener('dragover', (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  zone.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; zone.classList.remove('drop-on'); } });
+  zone.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    zone.classList.remove('drop-on');
+    const file = e.dataTransfer.files[0];
+    if (!file) return;
+    if (accept && !accept.test(file.name)) { toast('Sleep een Excel- (.xlsx) of CSV-bestand.', 'err'); return; }
+    onFile(file);
+  });
+}
+
 /** ⊕ Materiaal toevoegen (zelfde stijl als bij Mee te nemen) */
 export const matAddHtml = (act = 'add-mat', attrs = '') => `<button type="button" class="mat-add" data-act="${act}" ${attrs}><span class="need-plus" aria-hidden="true">+</span>Materiaal toevoegen</button>`;
 

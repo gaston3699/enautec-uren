@@ -566,6 +566,12 @@ main:has(.plan-admin) { max-width: 1400px; }
 @media (hover: hover) and (pointer: fine) { .mat:has(.mat-own) { grid-template-columns: 1fr 3.6em 3em 58px 28px; } }
 .mat-own { width: 56px; height: 28px; min-height: 0 !important; padding: 0 !important; border-radius: 14px !important; border: 1.5px solid var(--muted) !important; background: transparent !important; color: var(--muted); display: grid; place-items: center; font-size: 13px; font-weight: 600; cursor: pointer; }
 .mat-own.on { background: var(--accent) !important; border-color: var(--accent) !important; color: #fff; }
+/* bestand inslepen (klanten importeren, prijslijsten) */
+.drop-zone { display: flex; align-items: center; justify-content: center; min-height: 84px; padding: 14px; margin: 4px 0 8px; border: 2px dashed var(--line); border-radius: 12px; color: var(--muted); text-align: center; cursor: pointer; font-weight: 400; transition: background .15s, border-color .15s; }
+.drop-zone u { color: var(--accent); text-decoration: none; font-weight: 600; }
+.drop-zone.drop-on, .drop-zone-row.drop-on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.drop-zone-row { border-radius: 10px; outline: 2px dashed transparent; outline-offset: 2px; }
+.drop-zone-row.drop-on { outline-color: var(--accent); }
 /* Materiaal gebruikt (projectpagina): één keer ingegeven = aantal meteen op de lijn */
 .pp-used-one { border-bottom: .5px solid var(--line); }
 .pp-used-single { display: grid; grid-template-columns: 1fr 4em 2.4em; align-items: center; gap: 6px; padding: 4px 0; background: var(--surface); }
