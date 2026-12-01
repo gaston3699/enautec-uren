@@ -12,7 +12,7 @@ import { offersView } from './offerte.js';
 import { workTypesOf, DEFAULT_WORK_TYPES, LOAD_WORK_TYPE, similarTo, workTypeOptions, newProjectDialog } from './projects.js';
 import { todoToConfirm, todoItems } from './todo.js';
 import { weekStart, weekNumber, monthDays, shiftMonth, isoDay, holidayName } from './periods.js';
-import { planningHtml, visibleDays, needOf, LEAVE, enableChipDrag, projectNeedLines, setProjectNeed, addProjectNeed } from './calendar.js';
+import { planningHtml, visibleDays, needOf, LEAVE, enableChipDrag, projectNeedLines, setProjectNeed, addProjectNeed, copyPlanned, nextWorkday } from './calendar.js';
 import { renderProjects } from './projecten.js';
 import { confirmDialog } from './update.js';
 import { trackHtml, dayTotals } from './report.js';
@@ -96,6 +96,15 @@ const ENTITIES = {
     title: 'Soorten werk', newLabel: 'Nieuw soort werk',
     help: 'Werknemers kiezen bij elk tijdsblok welk soort werk ze deden (bv. elektrische werken, elektrisch tekenen, software). Dat komt mee in de export. "Zonder project": bv. onderhoud atelier, offertes, boekhouding of depannage; dan hoeft de werknemer geen project te kiezen.',
     fields: [{ k: 'name', label: 'Naam', req: true }, { k: 'no_project', label: 'Zonder project', type: 'bool', def: false }, { k: 'active', label: 'Actief', type: 'bool' }],
+  },
+  vans: {
+    title: 'Bestelwagens', newLabel: 'Nieuwe bestelwagen',
+    help: 'Elke bestelwagen krijgt op Dag een lijst "Aanvullen bestelwagen". Iedereen ziet alle bestelwagens; die van de gekozen werknemer staat bij hem open.',
+    fields: [
+      { k: 'name', label: 'Naam', req: true, help: 'bv. Caddy of 1-ABC-123' },
+      { k: 'employee_id', label: 'Werknemer', type: 'select', options: (m) => alive(m.employees).map((e) => ({ id: e.username, name: e.name })).sort(byName) },
+      { k: 'active', label: 'Actief', type: 'bool' },
+    ],
   },
   articles: {
     title: 'Artikels', newLabel: 'Nieuw artikel',
@@ -182,7 +191,7 @@ export class Admin {
     if (tab !== 'overzicht') clearInterval(this.ovTimer);
     if (tab !== 'instellingen') this.setPage = '';
     const titles = { nieuw: 'Te bevestigen', customers: 'Klanten', projects: 'Projecten', sites: 'Locaties', workTypes: 'Soorten werk', articles: 'Artikels',
-      employees: 'Werknemers', leveranciers: 'Leveranciers', andere: 'Andere', badges: 'Badges', toestellen: 'Toestellen', export: 'Facturatie', tarieven: 'Tarieven', prijzen: 'Prijslijsten en marges', mappen: 'OneDrive-mappen', bijlage: 'Factuurbijlage', nacalculatie: 'Nacalculatie', offertes: 'Offertes' };
+      employees: 'Werknemers', vans: 'Bestelwagens', leveranciers: 'Leveranciers', andere: 'Andere', badges: 'Badges', toestellen: 'Toestellen', export: 'Facturatie', tarieven: 'Tarieven', prijzen: 'Prijslijsten en marges', mappen: 'OneDrive-mappen', bijlage: 'Factuurbijlage', nacalculatie: 'Nacalculatie', offertes: 'Offertes' };
     // een lijst uit Instellingen: terugknop linksboven
     const sub = this.groupOf(tab) === 'instellingen' && tab !== 'instellingen';
     el.innerHTML = `${sub ? `<a class="ios-back" href="#beheer/instellingen"><span aria-hidden="true">‹</span> Instellingen</a><h1 class="page-title">${esc(titles[tab] ?? '')}</h1>`
@@ -1254,7 +1263,20 @@ export class Admin {
     refreshPast();
     const save = (fn) => { this.ctx.store.change(PATHS.planning, { items: [] }, fn); drawCal(); };
     // blokje naar een andere dag slepen: het hele blokje (alle mensen, uur, opmerking en materiaal) verhuist
-    const dragged = enableChipDrag(view.querySelector('#plCal'), ({ from, projectId, ids, to }) => {
+    const nameOfProject = (projectId) => (projectId === LEAVE ? 'Verlof' : projectLabel(m.projects.find((p) => p.id === projectId), m));
+    const dayName = (d) => fmtDate(d, { weekday: 'long', day: 'numeric', month: 'short' });
+    /** Kopie maken (Ctrl-slepen of naar rechts vegen), met ongedaan maken */
+    const copyTo = (ids, projectId, to) => {
+      let res = { n: 0, dates: [] }; const before = new Set(this.ctx.planning().items.map((x) => x.id));
+      save((pl) => { res = copyPlanned(pl, ids, to, uid); });
+      if (!res.n) return toast(`${nameOfProject(projectId)} staat daar al ingepland`, 'err');
+      toast(`${nameOfProject(projectId)} ook op ${res.dates.map(dayName).join(', ')} (${res.n} ${res.n === 1 ? 'persoon' : 'personen'})`, 'ok', {
+        label: 'Ongedaan maken',
+        fn: () => save((pl) => { for (const it of pl.items) if (!before.has(it.id) && !it.deleted) Object.assign(it, { deleted: true, updated: Date.now() }); }),
+      });
+    };
+    const dragged = enableChipDrag(view.querySelector('#plCal'), ({ from, projectId, ids, to, copy }) => {
+      if (copy) return copyTo(ids, projectId, to);
       let n = 0;
       save((pl) => {
         for (const it of pl.items) {
@@ -1270,11 +1292,15 @@ export class Admin {
    }, ({ from, projectId, ids }) => {
       // blokje opzij geveegd: uitplannen (iedereen op dat project die dag), met ongedaan maken
       save((pl) => { for (const it of pl.items) if (!it.deleted && ids.includes(it.id)) Object.assign(it, { deleted: true, updated: Date.now() }); });
-      const nm = projectId === LEAVE ? 'Verlof' : projectLabel(m.projects.find((p) => p.id === projectId), m);
+      const nm = nameOfProject(projectId);
       toast(`${nm} uitgepland op ${fmtDate(from, { weekday: 'short', day: 'numeric', month: 'short' })}`, '', {
         label: 'Ongedaan maken',
         fn: () => save((pl) => { for (const it of pl.items) if (ids.includes(it.id)) Object.assign(it, { deleted: false, updated: Date.now() }); }),
       });
+    }, ({ projectId, ids }) => {
+      // naar rechts geveegd: een dag erbij (volgende werkdag, per persoon zonder verlof)
+      const pl = this.ctx.planning();
+      copyTo(ids, projectId, (it) => nextWorkday(pl, it.date, it.username));
     });
 
     // agenda's per persoon aan- of uitvinken
@@ -1558,6 +1584,7 @@ export class Admin {
         ], { header: 'Gegevens' })}
         ${iosGroup([
           iosRow({ icon: '👷', color: '#ff2d55', label: 'Werknemers', value: cnt(m.employees), href: '#beheer/employees' }),
+          iosRow({ icon: '🚐', color: '#ff9500', label: 'Bestelwagens', value: cnt(m.vans ?? []), href: '#beheer/vans' }),
           iosRow({ icon: '🚚', color: '#8e8e93', label: 'Leveranciers', href: '#beheer/leveranciers' }),
           iosRow({ icon: '🏷', color: '#8e8e93', label: 'Andere badges', href: '#beheer/andere' }),
           iosRow({ icon: '🪪', color: '#8e8e93', label: 'Badges', href: '#beheer/badges' }),

@@ -118,10 +118,14 @@ export const iosPageHead = (title, back, backLabel) => `<a class="ios-back" href
  * opnieuw getekend wordt. group: blokken met dezelfde groep gedragen zich als accordeon (één tegelijk open).
  */
 const foldState = new Map();
-export function fold(key, title, body, { open = false, force = false, group = '', extra = '', cls = '' } = {}) {
+/** persist: open/dicht ook onthouden na het sluiten van de app (op dit toestel) */
+const FOLDS = 'enautec.folds';
+const savedFolds = () => { try { return JSON.parse(localStorage.getItem(FOLDS) || '{}'); } catch { return {}; } };
+export function fold(key, title, body, { open = false, force = false, group = '', extra = '', cls = '', persist = false } = {}) {
   if (force) foldState.set(key, true);
+  if (persist && !foldState.has(key)) { const v = savedFolds()[key]; if (typeof v === 'boolean') foldState.set(key, v); }
   const isOpen = foldState.has(key) ? foldState.get(key) : open;
-  return `<details class="fold ${cls}" data-fold="${esc(key)}" ${group ? `data-group="${esc(group)}"` : ''} ${isOpen ? 'open' : ''}>
+  return `<details class="fold ${cls}" data-fold="${esc(key)}"${persist ? ' data-persist' : ''} ${group ? `data-group="${esc(group)}"` : ''} ${isOpen ? 'open' : ''}>
     <summary><span class="fold-title">${title}</span>${extra ? `<span class="fold-extra">${extra}</span>` : ''}<span class="chev" aria-hidden="true">›</span></summary>
     <div class="fold-body">${body}</div></details>`;
 }
@@ -130,6 +134,7 @@ if (typeof document !== 'undefined') {
     const d = e.target;
     if (!d.matches?.('details.fold')) return;
     foldState.set(d.dataset.fold, d.open);
+    if (d.hasAttribute('data-persist')) { try { localStorage.setItem(FOLDS, JSON.stringify({ ...savedFolds(), [d.dataset.fold]: d.open })); } catch { /* geblokkeerd */ } }
     if (d.open && d.dataset.group) {
       document.querySelectorAll(`details.fold[data-group="${CSS.escape(d.dataset.group)}"][open]`).forEach((o) => { if (o !== d) o.open = false; });
     }

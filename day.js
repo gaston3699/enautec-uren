@@ -10,6 +10,7 @@ import { trackHtml, legendHtml, counterHtml, hourRange, gapsOf, dayTotals, saved
 import { needOf, needHtml, hue, LEAVE, routeUrl, addProjectNeed } from './calendar.js';
 import { parseNeedLine, needKey } from './needs.js';
 import { todoSectionHtml, wireProjectPanel, deleteUsed } from './projecten.js';
+import { vanSectionHtml, wireVans, removeVanItem } from './van.js';
 
 const TRAVEL = new Set(['verplaatsing', 'woon-werk']);
 const WORKLIKE = new Set(['werk', 'atelier', 'leverancier']);
@@ -492,16 +493,16 @@ export function needCardsHtml(ctx, master, username, date, { startedAt = new Map
       const proj = master.projects.find((p) => p.id === id);
       const site = master.sites.find((s) => s.id === proj?.site_id);
       const mates = [...new Set(alive(ctx.planning().items).filter((p) => p.date === date && p.projectId === id && p.username !== username).map((p) => p.username))]
-        .map((u) => alive(master.employees).find((e) => e.username === u)?.name?.split(' ')[0] ?? u);
+        .map((u) => alive(master.employees).find((e) => e.username === u)?.name ?? u);
+      const head = `${title}${mates.length ? ` <small class="day-mates" title="Samen met ${esc(mates.join(', '))}">${esc(mates.map((x) => initials(x)).join(' '))}</small>` : ''}`;
       const body = `${site ? `<p class="need-site muted small">📍 ${esc(site.name)}${site.address ? ` · ${esc(site.address)}` : ''}${site.lat != null ? ` <a class="need-route" target="_blank" rel="noopener" href="${esc(routeUrl(site, ctx.prefs?.().nav ?? null))}">Route ›</a>` : ''}</p>` : ''}
-        ${mates.length ? `<p class="muted small">👷 Samen met ${esc(mates.join(', '))}</p>` : ''}
         ${notes.map((x) => `<p class="muted small">${esc(x)}</p>`).join('')}
         ${fold(`dneed-${date}-${id}`, '🧰 Materiaal nodig', `${has ? needHtml(need, { checkable: !!ctx.checks }) : ''}
           <form class="need-add" data-p="${esc(id)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Toevoegen" aria-label="Mee te nemen toevoegen, bv. 2 st kabelgoot" autocomplete="off" enterkeyhint="next"></label></form>`,
           { open: needOpen(id), extra: `<span data-need-sum="${esc(id)}">${n ? `${n} mee te nemen` : ''}</span>`, cls: 'pp-sec pp-need-day' })}
         ${id === LEAVE ? '' : todoSectionHtml(ctx, id, { key: `d-${date}-${id}` })}`;
       // de kaart zelf staat de hele dag open (dichtklappen kan)
-      return `<section class="card day-need fold-card" style="--h:${hue(id)}" data-need-pid="${esc(id)}">${fold(`need-${date}-${id}`, title, body, { open: true })}</section>`;
+      return `<section class="card day-need fold-card" style="--h:${hue(id)}" data-need-pid="${esc(id)}">${fold(`need-${date}-${id}`, head, body, { open: true })}</section>`;
     }).join('');
 }
 
@@ -590,11 +591,15 @@ function renderFuture(el, { ctx, username, date }) {
   const ck = needChecks(el, ctx, username, date, () => { draw(); ck.load(); });
   const draw = () => {
     const cards = needCardsHtml(ctx, master, username, date);
-    el.innerHTML = cards || `<section class="card"><p class="muted">Nog niets ingepland op deze dag.</p><a class="btn secondary" href="#agenda/week/${date}">Naar de week</a></section>`;
+    el.innerHTML = vanSectionHtml(ctx, username) + (cards || `<section class="card"><p class="muted">Nog niets ingepland op deze dag.</p><a class="btn secondary" href="#agenda/week/${date}">Naar de week</a></section>`);
     ck.show();
+    wireVans(el, ctx, username, () => { draw(); ck.load(); });
     wireProjectPanel(el, ctx, { redraw: () => { draw(); ck.load(); } });
     // gebruikt materiaal: opzij vegen = wissen (enkel waar je die dag aan het project werkte)
-    wireSwipe(el, (box) => { if (box.dataset.usedId) deleteUsed(ctx, box, () => { draw(); ck.load(); }); });
+    wireSwipe(el, (box) => {
+      if (box.dataset.vanItem) return removeVanItem(ctx, box.dataset.vanItem, username, () => { draw(); ck.load(); });
+      if (box.dataset.usedId) deleteUsed(ctx, box, () => { draw(); ck.load(); });
+    });
   };
   el.onchange = (e) => { if (e.target.dataset.ck) ck.change(e.target); };
   el.onclick = null;
@@ -944,7 +949,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       ${rawError ? `<div class="card"><p class="muted">⚠ ${esc(rawError)}</p></div>` : ''}
       ${declinedAnswer(raw) && !cur.edited && !readonly ? `<div class="notice">Je antwoordde <b>Nee</b> op "Aan het werk?" (${localTime(declinedAnswer(raw).ts)}). Vandaag wordt niets automatisch geregistreerd. Toch gewerkt? Voeg je blokken hieronder toe of <a href="#vraag/${declinedAnswer(raw).id}">wijzig je antwoord</a>.</div>` : ''}
       ${asAdmin && cur.status === 'bevestigd' ? changesHtml(cur, master) : ''}
-      ${!asAdmin && !readonly ? neededHtml() : ''}
+      ${!asAdmin && (!readonly || date >= today()) ? vanSectionHtml(ctx, username) : ''}${!asAdmin && !readonly ? neededHtml() : ''}
       <section class="card mat-card">
         <div class="row spread uren-head"><h2>${merged ? 'Uren' : 'Tijdsblokken'}</h2><span class="row">${pill}${readonly ? '<button class="secondary small" data-act="edit">✎ Uren aanpassen</button>' : ''}</span>${hol ? `<span class="pill red">${esc(hol)}</span>` : ''}</div>
         ${!showCounters && segs.length ? `<p class="day-total">Totaal <b>${fmtHours(tot.work)}</b>${tot.pauze ? ` <span class="muted small">· pauze ${fmtHours(tot.pauze)}</span>` : ''}</p>` : ''}
@@ -997,6 +1002,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       </section>`;
     showChecks();
     if (!asAdmin) wireProjectPanel(el, ctx, { redraw: () => draw() });
+    if (!asAdmin) wireVans(el, ctx, username, () => draw());
   }
 
   /**
@@ -1355,7 +1361,8 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     persistSegments(); draw();
     toast('Regel gewist', '', { label: 'Ongedaan maken', fn: () => { segs = before; persistSegments(); draw(); } });
   }
-  if (!readonly) wireSwipe(el, (box) => (box.dataset.usedId ? deleteUsed(ctx, box, () => draw()) : box.dataset.row != null ? delRow(box.dataset.row) : delMat(Number(box.dataset.m))));
+  if (readonly && !asAdmin) wireSwipe(el, (box) => { if (box.dataset.vanItem) removeVanItem(ctx, box.dataset.vanItem, username, () => draw()); });
+  if (!readonly) wireSwipe(el, (box) => (box.dataset.vanItem ? removeVanItem(ctx, box.dataset.vanItem, username, () => draw()) : box.dataset.usedId ? deleteUsed(ctx, box, () => draw()) : box.dataset.row != null ? delRow(box.dataset.row) : delMat(Number(box.dataset.m))));
 
   el.onclick = (e) => {
     const btn = e.target.closest('[data-act]');

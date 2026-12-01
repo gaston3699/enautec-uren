@@ -909,6 +909,16 @@ details summary { cursor: pointer; font-weight: 700; margin-top: 8px; }
 .need-add input::placeholder { color: var(--muted); opacity: .65; }
 .need-add:focus-within .need-plus { opacity: 1; border-color: var(--accent); color: var(--fg); }
 .day-need.leave { border-left-color: var(--muted); }
+/* initialen van collega's achter de projectnaam op Dag */
+.day-mates { font-size: 11px; font-weight: 500; color: var(--muted); margin-left: 6px; letter-spacing: .03em; white-space: nowrap; }
+/* Aanvullen bestelwagen */
+.van-card { border-left: 5px solid var(--muted); padding-top: 10px; }
+.van-card .van-h { font-size: 16px; margin: 0 0 2px; }
+.van-card .van-fold > summary small { font-weight: 400; }
+.van-row .swipe-row { background: var(--surface); }
+.van-line { display: grid; grid-template-columns: 26px 1fr auto; gap: 0 12px; align-items: center; padding: 7px 0; }
+.van-text { overflow-wrap: anywhere; }
+.van-row.done .van-text { text-decoration: line-through; opacity: .5; }
 /* foto's: bladeren */
 .photo-view { background: rgba(0,0,0,.92); }
 .photo-view .pv-prev, .photo-view .pv-next, .photo-view .pv-close { position: fixed; width: 44px !important; height: 44px; min-height: 0 !important; padding: 0 !important; margin: 0;
@@ -925,6 +935,10 @@ details summary { cursor: pointer; font-weight: 700; margin-top: 8px; }
 .cal-chip.swiping { position: relative; z-index: 2; box-shadow: 0 4px 14px rgba(0,0,0,.15); }
 .cal-chip.swiping.armed { background: var(--red) !important; color: #fff !important; }
 .cal-chip.swiping.armed .cal-who { color: #fff; }
+/* naar rechts vegen = een dag erbij (groen), slepen met Ctrl = kopie (+ op het blokje) */
+.cal-chip.swiping.armed.extend { background: var(--ok, #34c759) !important; }
+.cal-chip.swiping.extend.armed::after { content: "＋ dag"; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); font-size: 11px; font-weight: 700; }
+.cal-ghost.copy::after { content: "＋"; position: absolute; top: -8px; right: -8px; width: 18px; height: 18px; border-radius: 50%; background: var(--ok, #34c759); color: #fff; font-size: 13px; line-height: 18px; text-align: center; font-weight: 700; }
 .cal-chip.leave { background: var(--surface2); color: var(--muted); }
 [data-move] { cursor: grab; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 [data-move].dragging { opacity: .35; }

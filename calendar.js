@@ -55,6 +55,43 @@ export function setProjectNeed(pl, projectId, lines) {
   if (cur) Object.assign(cur, { lines, deleted: !lines.length, updated: now });
   else if (lines.length) pl.needs.push({ id, date: PROJECT_NEED, projectId, lines, updated: now });
 }
+/** Volgende werkdag na date (geen weekend of feestdag) waarop deze persoon geen verlof heeft */
+export function nextWorkday(pl, date, username) {
+  const off = new Set(alive(pl?.items).filter((x) => x.username === username && x.projectId === LEAVE).map((x) => x.date));
+  let d = date;
+  for (let i = 0; i < 60; i++) {
+    d = shiftDate(d, 1);
+    if (isoDay(d) <= 5 && !holidayName(d) && !off.has(d)) return d;
+  }
+  return null;
+}
+
+/**
+ * Planningsregels kopiëren (iedereen, uur en opmerking gaan mee). to = datum, of functie(regel) → datum.
+ * Wie op die dag al op dat project staat, wordt overgeslagen. Materiaal nodig hoort bij het project
+ * en staat dus vanzelf ook op de nieuwe dag; oudere lijsten van één dag worden mee gekopieerd.
+ * Geeft { n, dates } terug: aantal gekopieerde regels en de nieuwe dagen.
+ */
+export function copyPlanned(pl, ids, to, newId) {
+  pl.items ??= []; pl.needs ??= [];
+  const now = Date.now();
+  let n = 0; const dates = new Set();
+  for (const it of pl.items.filter((x) => !x.deleted && ids.includes(x.id))) {
+    const d = typeof to === 'function' ? to(it) : to;
+    if (!d || d === it.date) continue;
+    if (pl.items.some((x) => !x.deleted && x.date === d && x.username === it.username && x.projectId === it.projectId)) continue;
+    const copy = { ...it, id: newId(), date: d, updated: now };
+    delete copy.deleted;
+    pl.items.push(copy);
+    n++; dates.add(d);
+    const dayNeed = pl.needs.find((x) => !x.deleted && x.projectId === it.projectId && x.date === it.date);
+    if (dayNeed && !pl.needs.some((x) => !x.deleted && x.projectId === it.projectId && x.date === d)) {
+      pl.needs.push({ ...dayNeed, id: needId(d, it.projectId), date: d, lines: (dayNeed.lines ?? []).map((l) => ({ ...l })), updated: now });
+    }
+  }
+  return { n, dates: [...dates].sort() };
+}
+
 /** Regels toevoegen aan wat het project al nodig heeft (zonder dubbels) */
 export function addProjectNeed(pl, projectId, add, today) {
   const cur = projectNeedLines(pl, projectId, { from: today });
@@ -83,12 +120,14 @@ export function visibleDays(view, date) {
 
 /**
  * Blokjes in de kalender verslepen naar een andere dag (muis: meteen slepen; gsm: even ingedrukt houden).
- * onDrop({ from, projectId, ids, to }) wordt opgeroepen bij loslaten op een andere dag ([data-day]).
- * Blokjes met [data-swipe] (weekweergave) kan je ook opzij vegen: verder dan een derde van de breedte
- * = onSwipe({ from, projectId, ids }) (uitplannen).
+ * onDrop({ from, projectId, ids, to, copy }) wordt opgeroepen bij loslaten op een andere dag ([data-day]);
+ * copy = Ctrl (of Cmd) ingedrukt bij het loslaten: kopiëren in plaats van verplaatsen.
+ * Blokjes met [data-swipe] (weekweergave) kan je ook opzij vegen: verder dan een derde van de breedte.
+ * Naar links = onSwipe({ from, projectId, ids }) (uitplannen); naar rechts = onExtend(...) (een dag erbij).
+ * Zonder onExtend doen beide richtingen onSwipe.
  * Geeft een functie terug die meldt of er net gesleept werd (dan de klik erna negeren).
  */
-export function enableChipDrag(root, onDrop, onSwipe = null) {
+export function enableChipDrag(root, onDrop, onSwipe = null, onExtend = null) {
   let st = null; // { chip, x0, y0, timer, active, ghost, target }
   let justDragged = 0;
   const dayAt = (x, y) => document.elementFromPoint(x, y)?.closest?.('[data-day]');
@@ -121,25 +160,27 @@ export function enableChipDrag(root, onDrop, onSwipe = null) {
         chip.style.transform = `translateX(${sx > 0 ? w : -w}px)`;
         chip.style.opacity = '0';
         const [from, projectId] = chip.dataset.move.split('|');
-        setTimeout(() => onSwipe({ from, projectId, ids: chip.dataset.ids.split(',').filter(Boolean) }), 190);
+        const fn = sx > 0 && onExtend ? onExtend : onSwipe;
+        if (fn === onExtend) { chip.style.transform = ''; chip.style.opacity = ''; chip.classList.remove('armed', 'extend'); }
+        setTimeout(() => fn({ from, projectId, ids: chip.dataset.ids.split(',').filter(Boolean) }), 190);
       } else {
         chip.style.transition = 'transform .2s';
         chip.style.transform = '';
-        chip.classList.remove('armed');
+        chip.classList.remove('armed', 'extend');
       }
     } else if (st.active) {
       st.ghost.remove(); st.chip.classList.remove('dragging'); st.target?.classList.remove('drop-on');
       justDragged = Date.now();
       const [from, projectId] = st.chip.dataset.move.split('|');
       const to = st.target?.dataset.day;
-      if (drop && to && to !== from) onDrop({ from, projectId, ids: st.chip.dataset.ids.split(',').filter(Boolean), to });
+      if (drop && to && to !== from) onDrop({ from, projectId, ids: st.chip.dataset.ids.split(',').filter(Boolean), to, copy: !!st.copy });
     }
     st = null;
   };
   root.addEventListener('pointerdown', (e) => {
     const chip = e.target.closest('[data-move]');
     if (!chip || e.target.closest('button') || e.button > 0) return;
-    st = { chip, x0: e.clientX, y0: e.clientY, active: false, touch: e.pointerType !== 'mouse' };
+    st = { chip, x0: e.clientX, y0: e.clientY, active: false, touch: e.pointerType !== 'mouse', copy: e.ctrlKey || e.metaKey };
     if (st.touch) st.timer = setTimeout(() => st && start(), 350);
   });
   root.addEventListener('pointermove', (e) => {
@@ -151,6 +192,7 @@ export function enableChipDrag(root, onDrop, onSwipe = null) {
       st.chip.style.transition = 'none';
       st.chip.style.transform = `translateX(${dx}px)`;
       st.chip.classList.toggle('armed', Math.abs(dx) > st.chip.offsetWidth / 3);
+      st.chip.classList.toggle('extend', !!onExtend && dx > 0);
       return;
     }
     const far = Math.hypot(dx, dy) > 8;
@@ -167,11 +209,17 @@ export function enableChipDrag(root, onDrop, onSwipe = null) {
       if (st.touch) return end(false); // bewogen voor het ingedrukt houden: gewoon scrollen
       start();
     }
+    if (e.ctrlKey || e.metaKey) st.copy = true;
+    st.ghost.classList.toggle('copy', !!st.copy);
     move(e.clientX, e.clientY);
   });
+  // Ctrl indrukken of loslaten tijdens het slepen: meteen tonen of het een kopie wordt
+  const key = (e) => { if (st?.active && (e.key === 'Control' || e.key === 'Meta')) { st.copy = e.type === 'keydown'; st.ghost.classList.toggle('copy', st.copy); } };
+  document.addEventListener('keydown', key);
+  document.addEventListener('keyup', key);
   // tijdens het slepen op een gsm niet scrollen
   root.addEventListener('touchmove', (e) => { if (st?.active || st?.swipe) e.preventDefault(); }, { passive: false });
-  root.addEventListener('pointerup', () => end(true));
+  root.addEventListener('pointerup', (e) => { if (st && (e.ctrlKey || e.metaKey)) st.copy = true; end(true); });
   root.addEventListener('pointercancel', () => end(false));
   // de dagen zijn links: de browser zou die zelf meeslepen (grijs vak met het webadres) en
   // dan krijgt het blokje de beweging niet meer. Dat eigen slepen van de browser uitzetten.
@@ -232,7 +280,7 @@ export function planningHtml({ master: m, planning, username, of = null, view = 
     return w.length ? `<span class="cal-who">met ${esc(w.map(first).join(', '))}</span>` : '';
   };
   // beheer: een blokje (project op een dag, met al zijn mensen) kan je naar een andere dag slepen
-  const chip = (e, d, cls = '', swipe = false) => `<span class="cal-chip ${cls} ${e.projectId === LEAVE ? 'leave' : ''}" style="--h:${hueOf(e.projectId)}"${admin ? ` data-move="${esc(`${d}|${e.projectId}`)}" data-ids="${esc(e.items.map((i) => i.id).join(','))}" role="button"${swipe ? ' data-swipe' : ''} title="Tik om aan te passen, sleep naar een andere dag om te verplaatsen${swipe ? ', veeg opzij om uit te plannen' : ''}"` : ''}>${timeOf(e.items) ? `<small>${esc(timeOf(e.items))}</small> ` : ''}${esc(name(e.projectId))}${!cls && needOf(planning, d, e.projectId)?.lines?.length ? ' <span title="Materiaal nodig">🧰</span>' : ''}${cls ? '' : who(e, d)}</span>`;
+  const chip = (e, d, cls = '', swipe = false) => `<span class="cal-chip ${cls} ${e.projectId === LEAVE ? 'leave' : ''}" style="--h:${hueOf(e.projectId)}"${admin ? ` data-move="${esc(`${d}|${e.projectId}`)}" data-ids="${esc(e.items.map((i) => i.id).join(','))}" role="button"${swipe ? ' data-swipe' : ''} title="Tik om aan te passen, sleep naar een andere dag om te verplaatsen (met Ctrl: kopiëren)${swipe ? ', veeg naar rechts voor een dag erbij, naar links om uit te plannen' : ''}"` : ''}>${timeOf(e.items) ? `<small>${esc(timeOf(e.items))}</small> ` : ''}${esc(name(e.projectId))}${!cls && needOf(planning, d, e.projectId)?.lines?.length ? ' <span title="Materiaal nodig">🧰</span>' : ''}${cls ? '' : who(e, d)}</span>`;
   const ofPart = of !== username ? `/${encodeURIComponent(of)}` : '';
   const link = (v, d) => (admin ? '#' : agenda ? (v === 'dag' ? `#dag/${d}` : `#agenda/${v}/${d}${ofPart}`) : `#planning/${v}/${d}${ofPart}`);
   // agenda: een voorbije dag toont de uren in plaats van de planning
