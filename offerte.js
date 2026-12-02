@@ -1,7 +1,7 @@
 // Beheer → Offertes: offertes opbouwen in posten met calculatie, PDF in de eigen opmaak,
 // voorbeeld en afdrukken, en bewaren op de OneDrive van het bedrijf (map offertes).
 // Gegevens: <map offertes>/Offertes-gegevens/index.json (lijst + teller) en <id>.json per offerte.
-import { esc, info, toast, alive, uid, fold, byName } from './ui.js';
+import { esc, info, toast, alive, uid, fold, byName, suggestOn } from './ui.js';
 import { today, fmtDate, isDate } from './time.js';
 import { workTypesOf, workTypeName, createCustomer } from './projects.js';
 import { openBook, salePrice, round2, parseInput, searchItems, marginOf } from './prijzen.js';
@@ -398,7 +398,7 @@ async function editorView(view, ctx, { book, store, drive, folders }, id) {
     const sale = lineSale(l);
     const regie = offer.labour === 'regie' && LABOUR.has(l.type);
     const body = {
-      mat: `<input data-lf="desc" class="of-l-desc" value="${esc(l.desc)}" placeholder="Omschrijving" autocomplete="off">
+      mat: `<input data-lf="desc" class="of-l-desc" value="${esc(l.desc)}" placeholder="Typ om een artikel te zoeken…" autocomplete="off">
         <label><small>Aantal</small>${numIn('qty', l.qty, '1')}</label><label><small>Eenh.</small><input data-lf="unit" value="${esc(l.unit ?? '')}" placeholder="st" autocomplete="off"></label>
         <label><small>Netto</small>${numIn('net', l.net, '0,00')}</label><label><small>Marge %</small>${numIn('margin', l.margin, '')}</label>`,
       uur: `<select data-lf="workType" data-native class="of-l-desc" aria-label="Soort werk">${wtOptions(l.workType)}</select>
@@ -425,8 +425,7 @@ async function editorView(view, ctx, { book, store, drive, folders }, id) {
         <div class="of-lines">${(p.calc ?? []).map(lineHtml).join('') || '<p class="muted small">Nog geen regels. Voeg materiaal, uren of een forfait toe.</p>'}</div>
         ${finding === i ? `<div class="fb-search of-find"><input type="search" placeholder="Zoek in de prijslijsten (code of omschrijving)…" autocomplete="off" aria-label="Zoek materiaal"><ul></ul></div>` : ''}
         <div class="of-add">
-          <button type="button" class="secondary small" data-act="find">🔍 Materiaal uit prijslijst</button>
-          <button type="button" class="secondary small" data-add="mat">＋ Vrij materiaal</button>
+          <button type="button" class="secondary small" data-add="mat">＋ Materiaal</button>
           <button type="button" class="secondary small" data-add="uur">＋ Uren</button>
           <button type="button" class="secondary small" data-add="verpl">＋ Verplaatsing</button>
           <button type="button" class="secondary small" data-add="km">＋ Km</button>
@@ -537,13 +536,35 @@ async function editorView(view, ctx, { book, store, drive, folders }, id) {
 
   const showFind = (box, q) => {
     const ul = box.querySelector('ul');
-    const hits = searchItems(book.lists, q, 25);
+    const hits = searchItems(book.lists, q, 25, cfg);
     ul.innerHTML = q.trim() ? (hits.length ? hits.map((h, k) => `<li><button type="button" data-hit="${k}"><b>${esc(h.desc)}</b><small class="muted">${esc(book.lists[h.supplier]?.name ?? h.supplier)} · ${esc(h.code)} · ${eur(h.net)}${h.unit ? `/${esc(h.unit)}` : ''}</small></button></li>`).join('')
       : '<li class="muted small">Niets gevonden in de prijslijsten.</li>') : '';
     ul._hits = hits;
   };
 
   draw();
+
+  // Materiaal: voorstellen tijdens het typen uit de prijslijsten (met prijs) en de Artikels van de app
+  suggestOn(view, '.of-l-mat input[data-lf=desc]', (input) => ({
+    search: async (q) => {
+      const hits = searchItems(book.lists, q, 15, cfg).map((h) => ({ label: h.desc || h.code, sub: `${book.lists[h.supplier]?.name ?? h.supplier} · ${h.code} · ${eur(h.sale)}${h.unit ? `/${h.unit}` : ''}`, data: h }));
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const seen = new Set(hits.map((x) => x.label.toLowerCase()));
+      const own = alive(master().articles).filter((a) => a.active !== false && !seen.has(a.name.toLowerCase()) && words.every((w) => `${a.code ?? ''} ${a.name}`.toLowerCase().includes(w)))
+        .slice(0, 5).map((a) => ({ label: a.name, sub: [a.code, a.unit, 'zonder prijs'].filter(Boolean).join(' · '), data: { desc: a.name, unit: a.unit, code: a.code || null, supplier: null, net: null, margin: cfg.margin ?? 0 } }));
+      return [...hits, ...own].slice(0, 20);
+    },
+    onPick: ({ data: h }) => {
+      const p = postOf(input);
+      const le = input.closest('[data-l]');
+      if (!p || !le) return;
+      const l = p.calc[Number(le.dataset.l)];
+      Object.assign(l, { desc: h.desc || h.code, pickedDesc: h.desc || h.code, code: h.code, supplier: h.supplier, unit: h.unit || l.unit || 'st', net: h.net ?? l.net, margin: h.net != null ? h.margin : l.margin });
+      save(); redraw();
+      const q = view.querySelector(`[data-p="${offer.posts.indexOf(p)}"] [data-l="${le.dataset.l}"] [data-lf=qty]`);
+      q?.focus(); q?.select?.();
+    },
+  }));
 
   view.oninput = (e) => {
     const t = e.target;
@@ -559,6 +580,8 @@ async function editorView(view, ctx, { book, store, drive, folders }, id) {
     if (le && t.dataset.lf) {
       const l = p.calc[Number(le.dataset.l)];
       if (['desc', 'unit'].includes(t.dataset.lf)) l[t.dataset.lf] = t.value;
+      // zelf verder getypt: niet meer gekoppeld aan het gekozen artikel (de prijs blijft staan)
+      if (t.dataset.lf === 'desc' && l.code && t.value !== l.pickedDesc) { l.code = null; l.supplier = null; l.pickedDesc = null; }
       else l[t.dataset.lf] = t.value.trim() === '' ? null : parseInput(t.value);
       save(); refresh();
     }
@@ -593,7 +616,7 @@ async function editorView(view, ctx, { book, store, drive, folders }, id) {
     if (hit != null) {
       const p = postOf(b);
       const h = b.closest('ul')._hits[Number(hit)];
-      p.calc.push({ id: uid(), type: 'mat', desc: h.desc, code: h.code, supplier: h.supplier, unit: h.unit || 'st', qty: 1, net: h.net, margin: marginOf(cfg, h.supplier, h.code) });
+      p.calc.push({ id: uid(), type: 'mat', desc: h.desc, code: h.code, supplier: h.supplier, unit: h.unit || 'st', qty: 1, net: h.net, margin: h.margin });
       save(); redraw();
       const box = view.querySelector('.of-find input');
       box?.focus();

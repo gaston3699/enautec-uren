@@ -6,7 +6,7 @@ import { today, localTime, fmtDate, isDate, datesBetween, shiftDate } from './ti
 import { workTypeName } from './projects.js';
 import { KINDS } from './engine.js';
 import { invoiceFolder } from './msdrive.js';
-import { openBook, salePrice, marginOf, priceKey, round2, parseInput, searchItems } from './prijzen.js';
+import { openBook, salePrice, marginOf, priceKey, round2, parseInput, searchItems, priceOf } from './prijzen.js';
 import { confirmDialog } from './update.js';
 
 export const WORK_KINDS = new Set(['werk', 'atelier']);
@@ -75,23 +75,29 @@ export function matGroups(master, mats) {
   for (const m of mats) {
     const art = arts.get(m.articleId);
     const desc = (m.description || art?.name || '').trim();
-    const key = art ? `art:${art.id}` : `txt:${norm(desc)}|${norm(m.unit)}`;
-    const g = groups.get(key) ?? { key, desc, unit: m.unit || art?.unit || '', code: art?.code ?? '', qty: 0 };
+    // gekozen uit een prijslijst (bij Dag): per leverancier + code, zo is de prijs meteen gekend
+    const key = art ? `art:${art.id}` : m.code && m.supplier ? `cat:${m.supplier}|${m.code}` : `txt:${norm(desc)}|${norm(m.unit)}`;
+    const g = groups.get(key) ?? { key, desc, unit: m.unit || art?.unit || '', code: art?.code ?? m.code ?? '', supplier: art ? null : m.supplier ?? null, qty: 0 };
     g.qty = round2(g.qty + m.qty);
     groups.set(key, g);
   }
   return [...groups.values()].sort((a, b) => a.desc.localeCompare(b.desc, 'nl'));
 }
 
-/** Prijs zoeken: eerder gekoppeld, dan op artikelcode, dan op exacte omschrijving */
+/**
+ * Prijs zoeken: eerder gekoppeld, dan het gekozen artikel (leverancier + code), dan op artikelcode,
+ * dan op exacte omschrijving. → { supplier, code, desc, unit, net, list, margin, sale } (zie priceOf)
+ */
 export function findPrice(cfg, lists, g) {
-  const get = (supplier, code) => { const x = lists[supplier]?.items.find((i) => i[0] === code); return x ? { supplier, code: x[0], desc: x[1], unit: x[2], net: x[3] } : null; };
+  const hit = (supplier, x) => ({ supplier, code: x[0], desc: x[1], unit: x[2], ...priceOf(cfg, supplier, x) });
+  const get = (supplier, code) => { const x = lists[supplier]?.items.find((i) => i[0] === code); return x ? hit(supplier, x) : null; };
   const al = cfg.aliases?.[g.key];
   if (al) { const r = get(al.supplier, al.code); if (r) return r; }
+  if (g.supplier && g.code) { const r = get(g.supplier, g.code); if (r) return r; }
   const ids = Object.keys(lists).filter((id) => lists[id]?.items?.length);
   if (g.code) for (const id of ids) { const r = get(id, g.code); if (r) return r; }
   const d = norm(g.desc);
-  if (d) for (const id of ids) { const x = lists[id].items.find((i) => norm(i[1]) === d || norm(i[0]) === d); if (x) return { supplier: id, code: x[0], desc: x[1], unit: x[2], net: x[3] }; }
+  if (d) for (const id of ids) { const x = lists[id].items.find((i) => norm(i[1]) === d || norm(i[0]) === d); if (x) return hit(id, x); }
   return null;
 }
 
@@ -111,7 +117,7 @@ export function buildConcept(master, data, cfg, lists) {
   const { travel, km } = travelLines(data.segs, cfg);
   const mats = matGroups(master, data.mats).map((g) => {
     const match = findPrice(cfg, lists, g);
-    return { ...g, match, net: match?.net ?? null, margin: match ? marginOf(cfg, match.supplier, match.code) : cfg.margin ?? 0 };
+    return { ...g, match, net: match?.net ?? null, margin: match ? match.margin : cfg.margin ?? 0 };
   });
   return { hours: hourLines(master, data.segs, cfg), travel, km, mats };
 }
@@ -318,7 +324,7 @@ function conceptView(box, { ctx, book, drive, folders, data, concept, overlap, f
             ${search === i ? `<div class="fb-search"><input type="search" placeholder="Zoek in de prijslijsten…" autocomplete="off" value="${esc(l.desc)}"><ul></ul></div>` : ''}</td>
           <td class="num" data-l="Aantal${l.unit ? ` (${esc(l.unit)})` : ''}">${inp(`data-m="${i}" data-f="qty"`, l.qty, '4.5em')} <small class="muted fb-unit">${esc(l.unit)}</small></td>
           <td class="num" data-l="Netto">${inp(`data-m="${i}" data-f="net"`, l.net, '5.5em')}</td>
-          <td class="num" data-l="Marge %">${inp(`data-m="${i}" data-f="margin"`, l.margin, '4em')}${l.match && l.margin !== marginOf(book.cfg, l.match.supplier, l.match.code) ? `<button type="button" class="link small" data-pin="${i}" title="Als marge van dit artikel bewaren">📌</button>` : ''}</td>
+          <td class="num" data-l="Marge %">${inp(`data-m="${i}" data-f="margin"`, l.margin, '4em')}${l.match && l.margin !== l.match.margin ? `<button type="button" class="link small" data-pin="${i}" title="Als marge van dit artikel bewaren">📌</button>` : ''}</td>
           <td class="num" data-l="Prijs">${eur(matPrice(l))}</td><td class="num" data-l="Bedrag"><b>${eur(lineAmount(l.qty, matPrice(l)))}</b></td></tr>`).join('')}
         </tbody></table></div>` : '<p class="muted small">Geen materiaal.</p>'}
       <div class="fb-totals">
@@ -350,12 +356,12 @@ function conceptView(box, { ctx, book, drive, folders, data, concept, overlap, f
       const q = sb.querySelector('input');
       const ul = sb.querySelector('ul');
       const show = () => {
-        const hits = searchItems(book.lists, q.value, 12);
+        const hits = searchItems(book.lists, q.value, 12, book.cfg);
         ul.innerHTML = hits.length ? hits.map((x, k) => `<li><button type="button" class="link" data-hit="${k}">${esc(x.desc || x.code)} <small class="muted">${esc(book.lists[x.supplier]?.name ?? x.supplier)} · ${esc(x.code)} · ${eur(x.net)}${x.unit ? ` / ${esc(x.unit)}` : ''}</small></button></li>`).join('') : '<li class="muted small">Niets gevonden. Vul anders zelf een nettoprijs in.</li>';
         ul.querySelectorAll('[data-hit]').forEach((h) => h.onclick = async () => {
           const x = hits[Number(h.dataset.hit)];
           const l = concept.mats[search];
-          Object.assign(l, { match: x, net: x.net, margin: marginOf(book.cfg, x.supplier, x.code) });
+          Object.assign(l, { match: x, net: x.net, margin: x.margin });
           // onthouden: deze omschrijving hoort voortaan bij dit artikel
           try { await book.change((c) => { c.aliases = { ...(c.aliases ?? {}), [l.key]: { supplier: x.supplier, code: x.code } }; }); } catch (e) { toast(e.message, 'err'); }
           search = null;

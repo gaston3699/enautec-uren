@@ -2,7 +2,7 @@
 import { buildTimeline, summarize, roundSegments, applyAnswers, diffSegments, compactSegments, KINDS, DEFAULT_RULES } from './engine.js';
 import { localTime, localToTs, dayRange, fmtHours, fmtDate, today, shiftDate, datesBetween } from './time.js';
 import { PATHS } from './store.js';
-import { esc, uid, alive, projectLabel, byName, toast, resolveId, info, fold, matRowHtml, matAddHtml, wireSwipe, initials } from './ui.js';
+import { esc, uid, alive, projectLabel, byName, toast, resolveId, info, fold, matRowHtml, matAddHtml, wireSwipe, initials, suggestOn } from './ui.js';
 import { confirmDialog } from './update.js';
 import { workTypeOptions, workTypeName, newProjectDialog, defaultWorkType, workTypesOf, LOAD_WORK_TYPE, SHORT_ATELIER_MIN, needsProject, workTypeNoProject } from './projects.js';
 import { parseTime, weekStart, expectedMinutes, monthDays, holidayName } from './periods.js';
@@ -1126,6 +1126,8 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       const art = articles.find((a) => a.name === e.target.value);
       const item = material[Number(m.dataset.m)];
       item.description = e.target.value;
+      // zelf verder getypt: niet meer gekoppeld aan een artikel uit een prijslijst
+      if (item.code && e.target.value !== item.catalogDesc) { item.code = null; item.supplier = null; item.catalogDesc = null; }
       if (art) {
         item.articleId = art.id;
         item.unit = art.unit ?? item.unit;
@@ -1136,6 +1138,40 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     }
     if (e.target.classList.contains('t')) e.target.classList.remove('auto', 'bad');
   };
+
+  // Voorstellen tijdens het typen: eerst de Artikels van de app, dan de prijslijsten (zonder prijzen).
+  // Gekozen = juiste naam, eenheid en artikelcode, zodat de prijs bij de facturatie vanzelf klopt.
+  suggestOn(el, '.mat[data-m] input[data-mf=description]', (input) => ({
+    search: async (q) => {
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const own = articles.filter((a) => words.every((w) => `${a.code ?? ''} ${a.name}`.toLowerCase().includes(w))).slice(0, 6)
+        .map((a) => ({ label: a.name, sub: [a.code, a.unit].filter(Boolean).join(' · '), data: { article: a } }));
+      const cat = (await ctx.catalogSearch?.(q).catch(() => [])) ?? [];
+      const seen = new Set(own.map((x) => x.label.toLowerCase()));
+      return [...own, ...cat.filter((x) => !seen.has(String(x.desc).toLowerCase())).map((x) => ({ label: x.desc || x.code, sub: [x.supplierName, x.code, x.unit].filter(Boolean).join(' · '), data: { cat: x } }))].slice(0, 20);
+    },
+    onPick: ({ data }) => {
+      const m = input.closest('.mat[data-m]');
+      if (!m) return;
+      const item = material[Number(m.dataset.m)];
+      if (data.article) {
+        Object.assign(item, { description: data.article.name, articleId: data.article.id, unit: data.article.unit || item.unit, code: null, supplier: null, catalogDesc: null });
+      } else {
+        const c = data.cat;
+        Object.assign(item, { description: c.desc || c.code, articleId: null, unit: c.unit || item.unit, code: c.code, supplier: c.supplier, catalogDesc: c.desc || c.code });
+      }
+      input.value = item.description;
+      const nm = input.previousElementSibling;
+      if (nm?.classList.contains('mat-name')) nm.textContent = item.description;
+      const u = m.querySelector('[data-mf=unit]');
+      if (u) u.value = item.unit ?? '';
+      persistMaterial();
+      syncMat(m);
+      // daarna meteen het aantal
+      const q = m.querySelector('[data-mf=qty]');
+      if (q) { q.focus(); q.select?.(); }
+    },
+  }));
 
   el.onchange = (e) => {
     const t = e.target;

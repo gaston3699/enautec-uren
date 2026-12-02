@@ -1487,8 +1487,7 @@ export class Admin {
       ${iosGroup([
         iosRow({ icon: '🏷', color: '#ff9500', label: 'Prijslijsten en marges', sub: 'Cebeo, ATS, … · marge per artikel', href: '#beheer/prijzen' }),
         iosRow({ icon: '💶', color: '#34c759', label: 'Tarieven', sub: 'uurtarieven, verplaatsing, km, standaardmarge', href: '#beheer/tarieven' }),
-        iosRow({ icon: '📁', color: '#0078d4', label: 'OneDrive-mappen', sub: 'facturen, offertes, prijzen', href: '#beheer/mappen' }),
-      ], { header: 'Prijzen en mappen (enkel beheer)' })}`;
+      ], { header: 'Prijzen (enkel beheer)' })}`;
     const out = view.querySelector('#exOut');
     const make = async () => {
       const from = view.querySelector('#exFrom').value;

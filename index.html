@@ -1343,6 +1343,15 @@ details.fold > .fold-body { padding-top: 6px; }
 @media (min-width: 641px) { .modal-backdrop:not(.photo-view) > .modal { animation: popIn .2s ease-out; } }
 @media (prefers-reduced-motion: reduce) { .modal, .modal-backdrop { animation: none !important; } }
 html.test .topbar { border-bottom-style: dashed; }
+/* voorstellen tijdens het typen (artikels) */
+.sugg { position: fixed; z-index: 80; list-style: none; margin: 0; padding: 4px; max-height: 260px; overflow-y: auto; background: var(--surface); color: var(--fg); border: .5px solid var(--line); border-radius: 12px; box-shadow: 0 10px 28px rgba(0,0,0,.18); }
+.sugg li { display: grid; gap: 1px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+.sugg li b { font-weight: 600; font-size: 15px; line-height: 1.25; }
+.sugg li small { color: var(--muted); font-size: 12px; }
+.sugg li.on, .sugg li:hover { background: var(--surface2); }
+.pl-newsup { margin-top: 8px; }
+.pl-newsup input { flex: 1; min-width: 0; }
+.pl-sup { margin-top: 8px; padding: 10px; border-radius: 10px; background: var(--surface2); width: 100%; }
 html.test .topbar::after { content: 'TEST'; position: absolute; right: 50%; bottom: -12px; transform: translateX(50%); background: var(--red); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 8px; border-radius: 99px; letter-spacing: .1em; }
 </style>
 </head>

@@ -24,6 +24,8 @@ const params = new URLSearchParams(location.search);
 const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
 if (LOCAL && params.has('test')) localStorage.setItem('enautec.test', '1');
 const TEST = LOCAL && localStorage.getItem('enautec.test') === '1';
+/** Demo: artikellijst zonder prijzen in de browser (op de server: tabel catalog) */
+const testCatalog = () => { try { return JSON.parse(localStorage.getItem('enautec.testCatalog') || '{}'); } catch { return {}; } };
 
 const GOOGLE = STORAGE === 'google';
 const STORE_NAME = TEST ? 'testopslag' : GOOGLE ? 'Google Drive' : 'OneDrive';
@@ -273,6 +275,39 @@ const ctx = {
     location.assign(url);
   },
   testMs: () => serverAdmin('/api/admin/ms/test'),
+  /** Artikellijst zonder prijzen op de server (voor de voorstellen bij gebruikt materiaal). Demo: in de browser. */
+  catalogPut: async (body) => {
+    if (!TEST) return serverAdmin('/api/admin/catalog', { method: 'PUT', body: JSON.stringify(body) });
+    const all = testCatalog();
+    const cur = body.reset ? [] : all[body.supplier]?.items ?? [];
+    all[body.supplier] = { name: body.name, items: [...cur, ...body.items] };
+    try { localStorage.setItem('enautec.testCatalog', JSON.stringify(all)); } catch { /* te groot voor de demo */ }
+    return { ok: true };
+  },
+  catalogDelete: async (supplier) => {
+    if (!TEST) return serverAdmin(`/api/admin/catalog?supplier=${encodeURIComponent(supplier)}`, { method: 'DELETE' });
+    const all = testCatalog();
+    delete all[supplier];
+    localStorage.setItem('enautec.testCatalog', JSON.stringify(all));
+    return { ok: true };
+  },
+  /** Artikels zoeken (werknemer of beheer): [{ supplier, supplierName, code, desc, unit }], zonder prijzen */
+  catalogSearch: async (q) => {
+    if (TEST) {
+      const words = String(q).toLowerCase().split(/\s+/).filter(Boolean);
+      const out = [];
+      for (const [supplier, l] of Object.entries(testCatalog())) {
+        for (const x of l.items) if (words.every((w) => `${x[0]} ${x[1]}`.toLowerCase().split(/[^a-z0-9à-ÿ]+/).some((t) => t.startsWith(w)))) out.push({ supplier, supplierName: l.name, code: x[0], desc: x[1], unit: x[2] });
+      }
+      return out.slice(0, 20);
+    }
+    const dev = device();
+    const headers = dev?.session ? { Authorization: `Bearer ${dev.session}` } : adminHeaders();
+    if (!serverUrl() || !headers) return [];
+    const res = await fetch(`${serverUrl()}/api/catalog?q=${encodeURIComponent(q)}`, { headers });
+    if (!res.ok) return [];
+    return (await res.json()).items ?? [];
+  },
   /** OneDrive van het bedrijf (via de server): facturen, offertes, prijzen en tarieven. Demo: in de browser. */
   officeDrive: () => (TEST ? new TestOfficeDrive() : serverUrl() && adminHeaders() ? new ServerDrive(serverUrl, adminHeaders) : null),
   msFolders: async () => {

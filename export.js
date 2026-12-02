@@ -59,7 +59,7 @@ export function collect(master, regs, from, to) {
         const p = proj.get(m.projectId);
         const art = alive(master.articles).find((a) => a.id === m.articleId);
         mats.push({
-          date, employee: name, description: m.description, articleCode: art?.code ?? '', qty: m.qty, unit: m.unit ?? '',
+          date, employee: name, description: m.description, articleCode: art?.code ?? m.code ?? '', qty: m.qty, unit: m.unit ?? '',
           projectCode: p?.code ?? '', project: p?.name ?? '', customer: cust.get(p?.customer_id)?.name ?? '',
           // eigen materiaal van een zelfstandige: die rekent het zelf aan
           billedBy: m.own ? name : 'Enautec',

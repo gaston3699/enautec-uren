@@ -218,6 +218,8 @@ export function dropFile(zone, onFile, { accept = /\.(xlsx|csv|txt)$/i } = {}) {
   zone.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; zone.classList.remove('drop-on'); } });
   zone.addEventListener('drop', (e) => {
     if (!hasFiles(e)) return;
+    // al opgevangen door een kleinere zone erin (bv. één leverancier binnen de kaart Prijslijsten)
+    if (e.defaultPrevented) { depth = 0; zone.classList.remove('drop-on'); return; }
     e.preventDefault();
     depth = 0;
     zone.classList.remove('drop-on');
@@ -299,4 +301,81 @@ export function wireSwipe(el, onDelete) {
   };
   el._swipe = [['pointerdown', down], ['pointermove', move], ['pointerup', up], ['pointercancel', up], ['input', typed]];
   for (const [t, f] of el._swipe) el.addEventListener(t, f, true);
+}
+/**
+ * Voorstellen tijdens het typen (zoals bij een zoekmachine): onder het tekstvak klapt een lijst open.
+ * Werkt voor elk tekstvak in `root` dat aan `selector` voldoet, ook als de pagina opnieuw getekend wordt.
+ * opts(input) → { search: async (tekst) → [{ label, sub, data }], onPick(item, input), min = 2 }
+ * Pijltjes kiezen, Enter neemt het gekozen voorstel (anders gewoon Enter), Esc sluit.
+ */
+export function suggestOn(root, selector, opts) {
+  if (!root) return;
+  // opnieuw opgeroepen voor dezelfde plaats (bv. een andere offerte in hetzelfde scherm): de nieuwste opts gelden
+  root._suggest ??= {};
+  const first = !(selector in root._suggest);
+  root._suggest[selector] = opts;
+  if (!first) return;
+  root.addEventListener('focusin', (e) => {
+    const input = e.target.closest?.(selector);
+    if (input && !input._sugg) attachSuggest(input, root._suggest[selector](input));
+  });
+}
+
+function attachSuggest(input, { search, onPick, min = 2 }) {
+  input._sugg = true;
+  input.setAttribute('autocomplete', 'off');
+  input.removeAttribute('list'); // geen gewone keuzelijst van de browser er nog eens onder
+  let box = null; let items = []; let active = -1; let timer = null; let seq = 0;
+  const close = () => { box?.remove(); box = null; items = []; active = -1; };
+  const place = () => {
+    if (!box) return;
+    const r = input.getBoundingClientRect();
+    const below = innerHeight - r.bottom;
+    Object.assign(box.style, { left: `${Math.max(8, Math.min(r.left, innerWidth - Math.max(r.width, 260) - 8))}px`, width: `${Math.max(r.width, 260)}px` });
+    if (below < 220 && r.top > below) { box.style.top = ''; box.style.bottom = `${innerHeight - r.top + 4}px`; } else { box.style.bottom = ''; box.style.top = `${r.bottom + 4}px`; }
+  };
+  const draw = () => {
+    if (!items.length || document.activeElement !== input) { close(); return; }
+    if (!box) {
+      box = document.createElement('ul');
+      box.className = 'sugg';
+      box.setAttribute('role', 'listbox');
+      // tikken op een voorstel: het tekstvak houdt de focus (geen toetsenbord dat sluit en weer opent)
+      box.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        const li = e.target.closest('[data-i]');
+        if (li) pick(Number(li.dataset.i));
+      });
+      document.body.append(box);
+    }
+    box.innerHTML = items.map((x, i) => `<li role="option" data-i="${i}" class="${i === active ? 'on' : ''}"><b>${esc(x.label)}</b>${x.sub ? `<small>${esc(x.sub)}</small>` : ''}</li>`).join('');
+    place();
+  };
+  const pick = (i) => { const it = items[i]; close(); if (it) onPick(it, input); };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < min) { close(); return; }
+    const my = ++seq;
+    timer = setTimeout(async () => {
+      let r = [];
+      try { r = await search(q); } catch { r = []; }
+      if (my !== seq) return; // er werd intussen verder getypt
+      items = r; active = -1; draw();
+    }, 180);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (!box) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length + 1) % (items.length + 1);
+      if (active === items.length) active = -1;
+      draw();
+    } else if (e.key === 'Enter' && active >= 0) {
+      e.preventDefault(); e.stopPropagation(); pick(active);
+    } else if (e.key === 'Escape') { e.stopPropagation(); close(); }
+  });
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) { seq++; close(); } }, 120));
+  addEventListener('scroll', place, { passive: true, capture: true });
+  addEventListener('resize', place);
 }
