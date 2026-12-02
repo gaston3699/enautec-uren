@@ -273,6 +273,8 @@ export function renderSetup(el, deps) {
   const next = () => {
     const i = stepIndex(current());
     // vanuit Meer voor één stap gestart: daarna klaar
+    // OwnTracks werkt (Volgende kan daar enkel na een ontvangen locatie): de herinnering op Dag mag weg
+    if (current() === 'owntracks') save({ otPending: false });
     if (i >= STEPS.length - 1 || st().only === current()) { save({ done: true, step: null, otSince: null, only: null }); clearInterval(timer); el._setupRun = null; deps.onDone(); return; }
     go(STEPS[i + 1][0]);
   };
@@ -286,15 +288,16 @@ export function renderSetup(el, deps) {
     const left = st().only ? 1 : STEPS.length - cur;
     // geopend vanuit Meer: terugknop linksboven en enkel deze ene stap (geen stappenbalk)
     const fromMeer = !!deps.back;
-    el.innerHTML = `${fromMeer ? `<a class="ios-back" href="${esc(deps.back)}" data-act="later"><span aria-hidden="true">‹</span> Instellingen</a>` : ''}
+    el.innerHTML = `${fromMeer ? `<a class="ios-back" href="${esc(deps.back)}" data-act="later"><span aria-hidden="true">‹</span> ${deps.back.startsWith('#meer') ? 'Instellingen' : 'Terug'}</a>` : ''}
       <section class="card setup">
       ${fromMeer && st().only ? '' : `<h1>Je gsm instellen</h1>
       <p class="muted">Nog ${left} stap${left > 1 ? 'pen' : ''}. Daarna kan je de app gebruiken.</p>
       <ol class="setup-bar">${STEPS.map(([k, ico, label], i) => `<li class="${i < cur ? 'done' : i === cur ? 'now' : ''}"><span aria-hidden="true">${i < cur ? '✔' : ico}</span>${label}</li>`).join('')}</ol>`}
       <div class="setup-body">${body}</div>
-      ${deps.optional && !fromMeer ? '<p class="center"><button class="link" data-act="later">Later verder</button></p>' : ''}
+      ${(deps.optional || current() === 'owntracks') && !fromMeer ? `<p class="center"><button class="link" data-act="later">Later verder</button>${current() === 'owntracks' && !deps.optional ? '<br><small class="muted">Je kan de app al gebruiken. Zolang OwnTracks niet werkt, stelt ze je uren niet zelf voor.</small>' : ''}</p>` : ''}
     </section>`;
-    el.querySelectorAll('[data-act=later]').forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); clearInterval(timer); el._setupRun = null; save({ done: true, step: null, only: null }); deps.onDone(); }));
+    el.querySelectorAll('[data-act=later]').forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); clearInterval(timer); el._setupRun = null; // OwnTracks overgeslagen: op Dag blijft een herinnering staan tot het werkt
+      save({ done: true, step: null, only: null, ...(current() === 'owntracks' ? { otPending: true } : {}) }); deps.onDone(); }));
   }
 
   async function drawPush() {
@@ -331,6 +334,7 @@ export function renderSetup(el, deps) {
     const ot = me?.owntracks;
     // een locatie van de laatste 15 minuten (of sinds deze stap) = OwnTracks werkt
     const ok = me?.lastLocation && me.lastLocation >= Math.min(startedAt, Date.now() - 15 * MIN);
+    if (ok && st().otPending) save({ otPending: false });
     const status = ok ? `<div class="notice ok">✔ Locatie ontvangen om ${new Date(me.lastLocation).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })}. OwnTracks werkt.</div>`
       : '<div class="notice wait"><span class="spinner" aria-hidden="true"></span> Wachten op je eerste locatie…</div>';
     frame(`<h2>📍 OwnTracks instellen${info('OwnTracks stuurt je locatie door, zodat de app je uren en verplaatsingen zelf voorstelt.')}</h2>

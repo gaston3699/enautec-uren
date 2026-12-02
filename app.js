@@ -549,7 +549,7 @@ function viewSetup() {
   const dev = device();
   const me = lsGet(ME) ?? {};
   const back = lsGet(SETUP)?.from ?? null; // geopend vanuit Meer: daar terugkeren, onderste balk blijft
-  setNav(back ? 'meer' : '');
+  setNav(back ? (back.startsWith('#meer') ? 'meer' : 'dag') : '');
   $nav.hidden = !back;
   $switch.hidden = true;
   renderSetup($main, {
@@ -562,15 +562,15 @@ function viewSetup() {
     onDone: () => {
       lsSet(SETUP, { ...(lsGet(SETUP) ?? {}), from: null });
       if (back) { if (location.hash === back) route(); else location.hash = back; return; }
-      toast('Je gsm is ingesteld', 'ok');
+      toast(lsGet(SETUP)?.otPending ? 'Je kan de app gebruiken. OwnTracks moet nog ingesteld worden.' : 'Je gsm is ingesteld', 'ok');
       if (location.hash === '#dag') route(); else location.hash = '#dag';
     },
   });
 }
 
 /** Stappen (opnieuw) starten vanuit Meer, bv. om het widget in te stellen; terug = naar die pagina in Meer */
-function startSetup(step, only = false) {
-  lsSet(SETUP, { ...(lsGet(SETUP) ?? {}), username: device().username, done: false, step, optional: true, only: only ? step : null, from: location.hash.startsWith('#meer') ? location.hash : '#meer' });
+function startSetup(step, only = false, from = null) {
+  lsSet(SETUP, { ...(lsGet(SETUP) ?? {}), username: device().username, done: false, step, optional: true, only: only ? step : null, from: from ?? (location.hash.startsWith('#meer') ? location.hash : '#meer') });
   route();
 }
 
@@ -930,9 +930,11 @@ async function viewDay(date, focus = null) {
       ${date < shiftDate(today(), 60) ? `<a class="icon" href="#dag/${shiftDate(date, 1)}" aria-label="Volgende dag">›</a>` : '<span class="icon" aria-hidden="true" style="visibility:hidden"></span>'}
     </div>${emp ? '' : '<p class="muted">Je naam staat niet (meer) in de lijst met werknemers.</p>'}</section>
     <div id="openQuestions"></div>
+    ${isMobile() && lsGet(SETUP)?.otPending && lsGet(SETUP)?.username === dev.username ? '<a class="q-banner" href="#" data-act="otsetup">📍 <span><b>OwnTracks</b> is nog niet ingesteld: je uren worden nog niet zelf voorgesteld. Tik om het af te werken.</span></a>' : ''}
     ${isMobile() && pushSupport().ok && Notification.permission === 'default' && date === today() ? '<a class="q-banner soft" href="#meer">🔔 <span>Zet de <b>meldingen</b> aan: dan vraagt de app zelf bij wie je bent.</span></a>' : ''}
     <div id="dayBody"><p class="muted center">Laden…</p></div>`;
   showOpenQuestions(date);
+  $main.querySelector('[data-act=otsetup]')?.addEventListener('click', (e) => { e.preventDefault(); startSetup('owntracks', true, location.hash || '#dag'); });
   $main.querySelector('#dayPick').onchange = (e) => { if (isDate(e.target.value)) location.hash = `#dag/${e.target.value}`; };
   $main.querySelector('[data-act=refresh]')?.addEventListener('click', () => { rawCache.delete(date); viewDay(date); });
   if (date > today()) { renderDay($main.querySelector('#dayBody'), { ctx, username: dev.username, date, raw: null }); return; }

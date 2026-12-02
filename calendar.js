@@ -130,9 +130,15 @@ export function visibleDays(view, date) {
 export function enableChipDrag(root, onDrop, onSwipe = null, onExtend = null) {
   let st = null; // { chip, x0, y0, timer, active, ghost, target }
   let justDragged = 0;
-  const dayAt = (x, y) => document.elementFromPoint(x, y)?.closest?.('[data-day]');
-  const start = () => {
+  // enkel dagen van deze agenda tellen; ernaast loslaten = niets doen
+  const dayAt = (x, y) => { const d = document.elementFromPoint(x, y)?.closest?.('[data-day]'); return d && root.contains(d) ? d : null; };
+  // loslaten, bewegen en toetsen ook buiten de agenda opvangen (anders blijft het blokje hangen).
+  // Wordt de agenda opnieuw getekend, dan ruimen we die luisteraars op.
+  const ac = new AbortController();
+  const on = (t, type, fn, o = {}) => t.addEventListener(type, (e) => { if (!root.isConnected) { end(false); ac.abort(); return; } fn(e); }, { ...o, signal: ac.signal });
+  const start = (pointerId) => {
     st.active = true;
+    if (pointerId != null) try { st.chip.setPointerCapture(pointerId); } catch { /* oude browser */ }
     const r = st.chip.getBoundingClientRect();
     st.ghost = st.chip.cloneNode(true);
     st.ghost.classList.add('cal-ghost');
@@ -183,7 +189,7 @@ export function enableChipDrag(root, onDrop, onSwipe = null, onExtend = null) {
     st = { chip, x0: e.clientX, y0: e.clientY, active: false, touch: e.pointerType !== 'mouse', copy: e.ctrlKey || e.metaKey };
     if (st.touch) st.timer = setTimeout(() => st && start(), 350);
   });
-  root.addEventListener('pointermove', (e) => {
+  on(window, 'pointermove', (e) => {
     if (!st) return;
     const dx = e.clientX - st.x0; const dy = e.clientY - st.y0;
     if (st.swipe) {
@@ -207,20 +213,24 @@ export function enableChipDrag(root, onDrop, onSwipe = null, onExtend = null) {
     if (!st.active) {
       if (!far) return;
       if (st.touch) return end(false); // bewogen voor het ingedrukt houden: gewoon scrollen
-      start();
+      start(e.pointerId);
     }
     if (e.ctrlKey || e.metaKey) st.copy = true;
     st.ghost.classList.toggle('copy', !!st.copy);
     move(e.clientX, e.clientY);
   });
   // Ctrl indrukken of loslaten tijdens het slepen: meteen tonen of het een kopie wordt
-  const key = (e) => { if (st?.active && (e.key === 'Control' || e.key === 'Meta')) { st.copy = e.type === 'keydown'; st.ghost.classList.toggle('copy', st.copy); } };
-  document.addEventListener('keydown', key);
-  document.addEventListener('keyup', key);
+  const key = (e) => {
+    if (st && e.key === 'Escape') return end(false); // Esc = slepen afbreken
+    if (st?.active && (e.key === 'Control' || e.key === 'Meta')) { st.copy = e.type === 'keydown'; st.ghost.classList.toggle('copy', st.copy); }
+  };
+  on(document, 'keydown', key);
+  on(document, 'keyup', key);
+  on(window, 'blur', () => end(false)); // naar een ander venster: afbreken
   // tijdens het slepen op een gsm niet scrollen
   root.addEventListener('touchmove', (e) => { if (st?.active || st?.swipe) e.preventDefault(); }, { passive: false });
-  root.addEventListener('pointerup', (e) => { if (st && (e.ctrlKey || e.metaKey)) st.copy = true; end(true); });
-  root.addEventListener('pointercancel', () => end(false));
+  on(window, 'pointerup', (e) => { if (st && (e.ctrlKey || e.metaKey)) st.copy = true; end(true); });
+  on(window, 'pointercancel', () => end(false));
   // de dagen zijn links: de browser zou die zelf meeslepen (grijs vak met het webadres) en
   // dan krijgt het blokje de beweging niet meer. Dat eigen slepen van de browser uitzetten.
   root.addEventListener('dragstart', (e) => { if (st || e.target.closest?.('[data-move], [data-day]')) e.preventDefault(); });
