@@ -21,6 +21,8 @@ const allWorkTypes = (master) => {
 };
 export const workTypesOf = (master) => alive(allWorkTypes(master)).filter((w) => w.active !== false);
 export const workTypeName = (master, id) => allWorkTypes(master).find((w) => w.id === id)?.name ?? '';
+/** Afgerond project = niet meer actief (knop Project afronden, of Actief uit bij Instellingen → Projecten) */
+export const isDone = (p) => p?.active === false;
 /** Soort werk zonder project (bv. offertes, boekhouding, onderhoud atelier, depannage) */
 export const workTypeNoProject = (master, id) => {
   const w = allWorkTypes(master).find((x) => x.id === id);

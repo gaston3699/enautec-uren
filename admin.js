@@ -1,13 +1,12 @@
-// Beheer: dagoverzicht, stamgegevens, planning, export naar facturatie en instellingen.
+// Beheer: dagoverzicht, stamgegevens, planning, facturatie en instellingen.
 import { PATHS, EMPTY_MASTER } from './store.js';
 import { renderDay, dayState, emptyReg, manualChanges, rulesFrom } from './day.js';
-import { buildWorkbook } from './export.js';
 import { today, shiftDate, fmtDate, fmtHours, localTime, isDate, localDate as localDateOf } from './time.js';
 import { parseLatLon, distance } from './geo.js';
 import { geocode, addressLine, splitAddress } from './geocode.js';
 import { readTable } from './xlsx.js';
 import { tariffsView, pricesView, foldersView } from './prijzen.js';
-import { invoiceView, postCalcView } from './factuur.js';
+import { invoiceView, postCalcView, toInvoiceView } from './factuur.js';
 import { offersView } from './offerte.js';
 import { workTypesOf, DEFAULT_WORK_TYPES, LOAD_WORK_TYPE, similarTo, workTypeOptions, newProjectDialog } from './projects.js';
 import { todoToConfirm, todoItems } from './todo.js';
@@ -174,7 +173,7 @@ export class Admin {
   groupOf(tab) {
     if (['overzicht', 'planning'].includes(tab)) return 'agenda';
     if (tab === 'todo' || tab === 'nieuw') return 'projecten';
-    if (['export', 'prijzen', 'bijlage', 'nacalculatie'].includes(tab)) return 'facturatie';
+    if (['export', 'prijzen', 'bijlage', 'nacalculatie', 'tefactureren'].includes(tab)) return 'facturatie';
     if (tab === 'offertes') return 'offertes';
     return 'instellingen';
   }
@@ -191,12 +190,12 @@ export class Admin {
     if (tab !== 'overzicht') clearInterval(this.ovTimer);
     if (tab !== 'instellingen') this.setPage = '';
     const titles = { nieuw: 'Te bevestigen', customers: 'Klanten', projects: 'Projecten', sites: 'Locaties', workTypes: 'Soorten werk', articles: 'Artikels',
-      employees: 'Werknemers', vans: 'Bestelwagens', leveranciers: 'Leveranciers', andere: 'Andere', badges: 'Badges', toestellen: 'Toestellen', export: 'Facturatie', tarieven: 'Tarieven', prijzen: 'Prijslijsten en marges', mappen: 'OneDrive-mappen', bijlage: 'Factuurbijlage', nacalculatie: 'Nacalculatie', offertes: 'Offertes' };
+      employees: 'Werknemers', vans: 'Bestelwagens', leveranciers: 'Leveranciers', andere: 'Andere', badges: 'Badges', toestellen: 'Toestellen', export: 'Facturatie', tarieven: 'Tarieven', prijzen: 'Prijslijsten en marges', mappen: 'OneDrive-mappen', bijlage: 'Factuurbijlage', tefactureren: 'Te factureren', nacalculatie: 'Nacalculatie', offertes: 'Offertes' };
     // een lijst uit Instellingen: terugknop linksboven
     const sub = this.groupOf(tab) === 'instellingen' && tab !== 'instellingen';
     el.innerHTML = `${sub ? `<a class="ios-back" href="#beheer/instellingen"><span aria-hidden="true">‹</span> Instellingen</a><h1 class="page-title">${esc(titles[tab] ?? '')}</h1>`
       : tab === 'nieuw' ? `<a class="ios-back" href="#beheer/todo"><span aria-hidden="true">‹</span> Projecten</a><h1 class="page-title">${titles[tab]}</h1>`
-      : ['prijzen', 'bijlage', 'nacalculatie'].includes(tab) ? `<a class="ios-back" href="#beheer/export"><span aria-hidden="true">‹</span> Facturatie</a><h1 class="page-title">${titles[tab]}</h1>`
+      : ['prijzen', 'bijlage', 'nacalculatie', 'tefactureren'].includes(tab) ? `<a class="ios-back" href="#beheer/export"><span aria-hidden="true">‹</span> Facturatie</a><h1 class="page-title">${titles[tab]}</h1>`
       : tab === 'offertes' && subId ? '<a class="ios-back" href="#beheer/offertes"><span aria-hidden="true">‹</span> Offertes</a>'
       : titles[tab] && (tab === 'export' || tab === 'offertes') ? `<h1 class="page-title">${titles[tab]}</h1>` : ''}<div id="adminView"></div>`;
     const view = el.querySelector('#adminView');
@@ -205,6 +204,7 @@ export class Admin {
       leveranciers: (v) => this.badgeGroupView(v, 'leverancier'), andere: (v) => this.badgeGroupView(v, 'andere'), export: this.exportView, instellingen: this.settings,
       tarieven: (v) => tariffsView(v, this.ctx), prijzen: (v) => pricesView(v, this.ctx), mappen: (v) => foldersView(v, this.ctx),
       bijlage: (v) => invoiceView(v, this.ctx, { loadRegs: (from, to) => this.loadRegs(from, to) }),
+      tefactureren: (v) => toInvoiceView(v, this.ctx, { loadRegs: (from, to) => this.loadRegs(from, to) }),
       offertes: (v) => offersView(v, this.ctx, subId),
       nacalculatie: (v) => postCalcView(v, this.ctx, { loadRegs: (from, to) => this.loadRegs(from, to) }),
       // Projecten: zelfde scherm als de werknemer, met bovenaan de afgevinkte puntjes om te bevestigen
@@ -1452,81 +1452,18 @@ export class Admin {
       else toast(msg, n ? 'ok' : 'err');
     };
   }
-  // ---------- Export naar facturatie ----------
+  // ---------- Facturatie ----------
+  // (de export van alle uren naar één Excel-bestand is weg: er wordt altijd per project gefactureerd)
   async exportView(view) {
-    const m = this.ctx.master();
-    const first = `${today().slice(0, 7)}-01`;
-    const folder = m.settings?.billingFolder || 'Facturatie/Uren Enautec';
-    const google = this.ctx.storage === 'google';
-    const billName = google ? 'Google Drive facturatie' : this.ctx.storage === 'test' ? 'testopslag facturatie' : 'OneDrive facturatie';
-    let accB = this.ctx.billingDrive()?.account;
-    if (google) {
-      try {
-        const gs = await this.ctx.googleStatus();
-        accB = gs.B ? { name: gs.B.email ?? 'Google-account', username: gs.B.email ?? '' } : null;
-      } catch { accB = null; }
-    }
     view.innerHTML = `${iosGroup([
+        iosRow({ icon: '⏳', color: '#ff9500', label: 'Te factureren', sub: 'projecten in regie met uren of materiaal na de laatste bijlage', href: '#beheer/tefactureren' }),
         iosRow({ icon: '🧾', color: '#ff3b30', label: 'Factuurbijlage maken', sub: 'projecten in regie · uren, verplaatsing en materiaal met prijzen', href: '#beheer/bijlage' }),
         iosRow({ icon: '📊', color: '#5856d6', label: 'Nacalculatie', sub: 'projecten op offerte · regie tegenover offertebedrag', href: '#beheer/nacalculatie' }),
-      ])}<section class="card">
-      <h2>Export naar de facturatie${info('Enkel bevestigde dagen. Het Excel-bestand bevat: per project (uren, km, materiaal), materiaal, uren in detail, per werknemer per dag (voor het loon) en de dagen die nog niet bevestigd zijn.')}</h2>
-      <div class="form-grid">
-        <label><span>Van</span><input type="date" id="exFrom" value="${first}"></label>
-        <label><span>Tot</span><input type="date" id="exTo" value="${today()}"></label>
-      </div>
-      <h3>${esc(billName[0].toUpperCase() + billName.slice(1))}</h3>
-      ${accB ? `<p>Verbonden met <b>${esc(accB.name || accB.username)}</b> · map <code>${esc(folder)}</code></p>`
-        : `<p class="muted">Nog niet verbonden.${info(google ? 'Koppel het Google-account van de facturatie. Werknemers krijgen daar nooit toegang toe.' : 'Meld je aan met het account van de facturatie. Dat gebeurt enkel op dit toestel.')}</p>`}
-      <div class="row">
-        ${accB ? `<button class="primary" data-act="export">Exporteren naar ${esc(billName)}</button><button class="link" data-act="logoutB">${google ? 'Ontkoppelen' : 'Afmelden facturatie'}</button>`
-          : `<button class="primary" data-act="loginB">Verbinden met ${esc(billName)}</button>`}
-        <button class="secondary" data-act="download">Enkel downloaden</button>
-      </div>
-      <div id="exOut"></div></section>
+      ])}
       ${iosGroup([
-        iosRow({ icon: '🏷', color: '#ff9500', label: 'Prijslijsten en marges', sub: 'Cebeo, ATS, … · marge per artikel', href: '#beheer/prijzen' }),
+        iosRow({ icon: '🏷', color: '#ff9500', label: 'Prijslijsten en marges', sub: 'Cebeo, Loxone, … · alle artikels, marge per artikel', href: '#beheer/prijzen' }),
         iosRow({ icon: '💶', color: '#34c759', label: 'Tarieven', sub: 'uurtarieven, verplaatsing, km, standaardmarge', href: '#beheer/tarieven' }),
       ], { header: 'Prijzen (enkel beheer)' })}`;
-    const out = view.querySelector('#exOut');
-    const make = async () => {
-      const from = view.querySelector('#exFrom').value;
-      const to = view.querySelector('#exTo').value;
-      if (!isDate(from) || !isDate(to) || from > to) throw new Error('Kies een geldige periode.');
-      out.innerHTML = `<p class="muted">Gegevens ophalen uit ${esc(this.ctx.storeName)}…</p>`;
-      const regs = await this.loadRegs(from, to);
-      out.innerHTML = '<p class="muted">Excel maken…</p>';
-      const wb = await buildWorkbook(this.ctx.master(), regs, from, to);
-      return { ...wb, name: `Uren Enautec ${from} tot ${to}.xlsx` };
-    };
-    view.querySelector('[data-act=loginB]')?.addEventListener('click', () => Promise.resolve(this.ctx.loginBilling()).catch((e) => { out.innerHTML = `<div class="error">${esc(e.message)}</div>`; }));
-    view.querySelector('[data-act=logoutB]')?.addEventListener('click', async () => {
-      if (!confirm(`${billName} ontkoppelen?`)) return;
-      try { if (google) await this.ctx.disconnectGoogle('B'); else this.ctx.logoutBilling(); } catch (e) { toast(e.message, 'err'); }
-      this.exportView(view);
-    });
-    view.querySelector('[data-act=download]').onclick = async () => {
-      try {
-        const r = await make();
-        const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(r.blob), download: r.name });
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-        out.innerHTML = `<p class="ok-text">Gedownload: ${esc(r.name)} (${r.counts.rows} urenregels, ${r.counts.mats} materiaalregels).</p>`;
-      } catch (e) { out.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
-    };
-    view.querySelector('[data-act=export]')?.addEventListener('click', async () => {
-      try {
-        const r = await make();
-        out.innerHTML = `<p class="muted">Uploaden naar ${esc(billName)}…</p>`;
-        const res = await this.ctx.billingDrive().upload(`${folder}/${r.name}`, r.blob, r.blob.type);
-        out.innerHTML = `<p class="ok-text">✔ Bewaard in ${esc(billName)}: <b>${esc(folder)}/${esc(r.name)}</b>
-          (${r.counts.projects} projecten, ${r.counts.rows} urenregels, ${r.counts.mats} materiaalregels${r.counts.open ? `, <b>${r.counts.open} dag(en) nog niet bevestigd</b>` : ''}).</p>
-          ${res.webUrl ? `<p><a href="${esc(res.webUrl)}" target="_blank" rel="noopener">Openen</a></p>` : ''}`;
-      } catch (e) {
-        if (e.needsLogin) { out.innerHTML = `<div class="error">De koppeling met ${esc(billName)} is verlopen of ontbreekt. Verbind opnieuw.</div>`; return; }
-        out.innerHTML = `<div class="error">${esc(e.message)}</div>`;
-      }
-    });
   }
 
   /** Alle registratiebestanden van de maanden in een periode ophalen */
@@ -1537,19 +1474,16 @@ export class Admin {
       const [y, mm] = mth.split('-').map(Number);
       mth = mm === 12 ? `${y + 1}-01` : `${y}-${String(mm + 1).padStart(2, '0')}`;
     }
-    const regs = [];
-    for (const mth of months) {
+    // eerst van alle maanden tegelijk de lijst van bestanden, dan alles in één keer ophalen
+    // (wat niet gewijzigd is, wordt niet opnieuw gedownload)
+    const emps = alive(this.ctx.master().employees).map((e) => e.username);
+    const paths = (await Promise.all(months.map(async (mth) => {
       let names = [];
       try { names = await this.ctx.store.list(PATHS.regFolder(mth)); } catch (e) { if (!e.needsLogin) throw e; }
-      const users = new Set([...names.filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)), ...alive(this.ctx.master().employees).map((e) => e.username)]);
-      const paths = [...users].map((u) => PATHS.reg(mth, u));
-      await this.ctx.store.sync(paths);
-      for (const u of users) {
-        const r = this.ctx.store.get(PATHS.reg(mth, u), null);
-        if (r) regs.push(r);
-      }
-    }
-    return regs;
+      return [...new Set([...names.filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)), ...emps])].map((u) => PATHS.reg(mth, u));
+    }))).flat();
+    await this.ctx.store.sync(paths);
+    return paths.map((p) => this.ctx.store.get(p, null)).filter(Boolean);
   }
 
   // ---------- Instellingen ----------
@@ -1656,7 +1590,6 @@ export class Admin {
         <label><span>Minimale tijd op een gekende plek: begin of einde van een rit (min)</span><input type="number" name="minStayMin" value="${rules.minStayMin ?? 5}" min="3" max="60"></label>
         <label><span>Stilstand op onbekende plek telt vanaf (min)</span><input type="number" name="unknownMinStayMin" value="${rules.unknownMinStayMin ?? 20}" min="5" max="120"></label>
         <label class="check-row"><span>Woon-werkverkeer telt als arbeidstijd</span><input type="checkbox" class="ios-switch" name="homeTravelIsWork" ${rules.homeTravelIsWork ? 'checked' : ''}></label>
-        <label><span>Map voor de export (facturatie)</span><input name="billingFolder" value="${esc(s.billingFolder ?? 'Facturatie/Uren Enautec')}"></label>
         <div><button class="primary">Opslaan</button></div>
       </form>
     </section>` : ''}
@@ -1734,7 +1667,6 @@ export class Admin {
       this.ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => {
         mm.settings = {
           ...mm.settings,
-          billingFolder: f.billingFolder.value.trim().replace(/^\/+|\/+$/g, '') || 'Facturatie/Uren Enautec',
           rules: { ...(mm.settings?.rules ?? {}), minStayMin: Number(f.minStayMin.value), unknownMinStayMin: Number(f.unknownMinStayMin.value), homeTravelIsWork: f.homeTravelIsWork.checked },
           updated: Date.now(),
         };

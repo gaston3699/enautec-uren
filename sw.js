@@ -5,7 +5,7 @@
    - Lettertypes en de Excel-module: bewaarde kopie gebruiken.
    - Google, de verzamelserver (/api/) en Microsoft: nooit bewaren, altijd rechtstreeks.
    VERSION wordt automatisch aangepast door scripts/stamp-version.js bij elke publicatie. */
-const VERSION = 'fad45919c03d';
+const VERSION = 'e2cc0b02f0c3';
 const CACHE = `enautec-uren-${VERSION}`;
 const SHELL = ['./', './index.html', './app.js', './auth.js', './drive.js', './gdrive.js', './store.js', './day.js', './admin.js',
   './export.js', './engine.js', './geo.js', './time.js', './ui.js', './config.js', './demo.js', './update.js', './geocode.js', './xlsx.js', './report.js', './periods.js', './questions.js', './projects.js', './combo.js', './todo.js', './projecten.js', './calendar.js', './setup.js', './needs.js', './widget-script.js', './prijzen.js', './msdrive.js', './factuur.js', './offerte.js', './offerte-calc.js', './van.js', './manifest.webmanifest',

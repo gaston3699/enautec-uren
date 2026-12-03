@@ -5,13 +5,14 @@ import { PATHS, EMPTY_MASTER } from './store.js';
 import { esc, uid, alive, projectLabel, toast, initials, fold, wireSwipe } from './ui.js';
 import { fmtDate, localDate, today } from './time.js';
 import { shiftMonth } from './periods.js';
-import { newProjectDialog, needsConfirm, editProjectDialog } from './projects.js';
+import { newProjectDialog, needsConfirm, editProjectDialog, isDone } from './projects.js';
+import { invoicesOf, presetInvoice } from './factuur.js';
 import { confirmDialog } from './update.js';
 import { todoItems, waitsForConfirm, selfConfirmed, change as changeTodos, titleOf, detailsOf, notesOrder, openDetail, uploadPhotos, loadPhotos, showPhoto, summarize, STOCK, OFFER } from './todo.js';
 import { projectNeedLines, setProjectNeed, addProjectNeed, needLine, needKey } from './calendar.js';
 import { parseNeedLine } from './needs.js';
 
-let tab = 'actueel';      // offerte | actueel | stock
+let tab = 'actueel';      // offerte | actueel | afgerond | stock
 let query = '';
 let openPid = null;       // project dat openstaat (accordeon)
 let doneOpen = false;     // groep "Afgewerkte offertes" open
@@ -22,6 +23,8 @@ const nameOf = (m, u) => alive(m.employees).find((e) => e.username === u)?.name 
 const labelOf = (m, id) => (id === STOCK ? 'Stock / camionet' : id === OFFER ? '📄 Losse offerte-puntjes'
   : projectLabel(m.projects.find((p) => p.id === id), m) || 'Onbekend project');
 const isOffer = (p) => p?.stage === 'offerte';
+/** Wie mag een project afronden: het beheer, of wie projecten mag aanmaken zonder bevestiging */
+const canFinish = (ctx) => adminMode || !needsConfirm(ctx);
 const isStock = (t) => (t.kind ?? 'taak') === 'tekort';
 const meOf = (ctx) => ctx.me?.()?.username ?? null;
 
@@ -85,10 +88,14 @@ function panelHtml(ctx, pid) {
   if (pid === OFFER) return todoSectionHtml(ctx, pid, { key: `p-${pid}` });
   return `<div class="pp-top">${isOffer(p) ? '<span></span>' : `<p class="pp-billing muted small">${p?.billing === 'offerte' ? '📄 Op offerte' : '🕒 In regie'}</p>`}
       <span class="row">${adminMode && p?.pending ? '<button type="button" class="primary small" data-pp="proj-confirm">✔ Project bevestigen</button>' : ''}<button type="button" class="link small" data-pp="proj-edit">✎ Aanpassen</button></span></div>
+    ${adminMode && !isOffer(p) && p?.billing !== 'offerte' && ctx.officeDrive?.() ? `<p class="pp-billed muted small" data-billed="${esc(pid)}">🧾 Facturatie laden…</p>` : ''}
+    ${isDone(p) ? `<p class="pp-done-info muted small">✓ Afgerond${p.done_at ? ` op ${esc(when(p.done_at))}` : ''}</p>` : ''}
     ${needSectionHtml(ctx, pid, { key: `p-${pid}` })}
     ${todoSectionHtml(ctx, pid, { key: `p-${pid}` })}
     ${isOffer(p) ? '' : usedSectionHtml(ctx, pid, { key: `p-${pid}` })}
     ${photosSectionHtml(ctx, pid)}
+    ${isOffer(p) || !canFinish(ctx) ? '' : isDone(p) ? '<button type="button" class="secondary pp-finish" data-pp="proj-undone">↺ Terug naar Actueel</button>'
+      : '<button type="button" class="secondary pp-finish" data-pp="proj-done">✓ Project afronden</button>'}
     ${!isOffer(p) ? '' : needsConfirm(ctx) ? '<p class="muted small pp-accept-note">Een beheerder keurt de offerte goed als project.</p>'
       : '<button type="button" class="primary pp-accept" data-pp="offer-accept">✓ Offerte aanvaard → naar Actueel</button>'}`;
 }
@@ -379,6 +386,26 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       toast('Project bevestigd', 'ok');
       return redraw();
     }
+    if (a === 'proj-done' || a === 'proj-undone') {
+      const pid = e.target.closest('[data-project]')?.dataset.project;
+      if (!pid) return;
+      const on = a === 'proj-done';
+      const go = () => {
+        ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => {
+          const p = mm.projects.find((x) => x.id === pid);
+          if (!p) return;
+          if (on) Object.assign(p, { done: true, done_at: Date.now(), done_by: me, active: false, updated: Date.now() });
+          else { Object.assign(p, { done: false, active: true, updated: Date.now() }); delete p.done_at; delete p.done_by; }
+        });
+        if (!on) tab = 'actueel';
+        openPid = on ? null : pid;
+        toast(on ? 'Project afgerond: staat bij "Afgerond"' : 'Project terug bij Actueel', 'ok');
+        redraw();
+      };
+      if (!on) { go(); return; }
+      confirmDialog({ title: 'Project afronden?', text: 'Het project gaat naar het tabblad Afgerond en verdwijnt uit de keuzelijsten bij Dag en de planning. Je kan het altijd terugzetten.', ok: 'Afronden', cancel: 'Annuleren' }).then((ok) => { if (ok) go(); });
+      return;
+    }
     if (a === 'proj-edit') {
       const pid = e.target.closest('[data-project]')?.dataset.project;
       editProjectDialog(ctx, pid).then((ok) => { if (ok) { toast('Project aangepast', 'ok'); redraw(); } });
@@ -477,6 +504,7 @@ export function wireProjectPanel(el, ctx, { redraw }) {
   // al open (bv. na hertekenen): meteen laden
   el.querySelectorAll('details.pp-used[open]').forEach(loadUsed);
   loadPhotos(ctx, el);
+  loadBilled(ctx, el);
 }
 
 /**
@@ -491,6 +519,24 @@ export function stockLists(items, t0, dayOf = (ts) => (ts ? localDate(ts) : null
   };
 }
 
+/** Beheer: per project in regie tot wanneer er gefactureerd werd (register van de factuurbijlagen op OneDrive) */
+async function loadBilled(ctx, el) {
+  const boxes = [...el.querySelectorAll('[data-billed]')];
+  if (!boxes.length) return;
+  let list;
+  try { list = await invoicesOf(ctx); } catch { boxes.forEach((b) => { b.textContent = '🧾 Facturatie niet beschikbaar'; }); return; }
+  const money = (n) => new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' }).format(n ?? 0);
+  for (const b of boxes) {
+    const pid = b.dataset.billed;
+    const mine = list.filter((x) => x.projectId === pid).sort((a, c) => c.to.localeCompare(a.to));
+    const go = `<a href="#beheer/bijlage" data-bill-pid="${esc(pid)}">Factuurbijlage maken ›</a>`;
+    b.innerHTML = mine.length
+      ? `🧾 <b>Gefactureerd tot ${esc(fmtDate(mine[0].to, { day: 'numeric', month: 'short', year: 'numeric' }))}</b> · ${mine.length} bijlage${mine.length === 1 ? '' : 'n'} · samen ${esc(money(mine.reduce((t, x) => t + (x.total ?? 0), 0)))} excl. btw · ${go}`
+      : `🧾 Nog niet gefactureerd · ${go}`;
+    b.querySelector('[data-bill-pid]').onclick = () => presetInvoice(pid);
+  }
+}
+
 // ---------- Het tabblad Projecten ----------
 
 export function renderProjects(el, { ctx, admin = false }) {
@@ -499,7 +545,7 @@ export function renderProjects(el, { ctx, admin = false }) {
   const t0 = today();
   const items = todoItems(ctx);
   const planning = ctx.planning();
-  const projects = alive(m.projects).filter((p) => p.active !== false);
+  const projects = alive(m.projects).filter((p) => (tab === 'afgerond' ? isDone(p) && !isOffer(p) : !isDone(p)));
   const plannedFrom = new Set(alive(planning.items).filter((x) => x.date >= t0).map((x) => x.projectId));
   const recent = Date.now() - 30 * 86400000;
 
@@ -520,15 +566,18 @@ export function renderProjects(el, { ctx, admin = false }) {
         ${ordered.length ? `<ul class="todo-list">${ordered.map((t) => row(t, 'stock-in', !!t.delivered_at)).join('')}</ul><p class="muted small">Vink af als het binnen is: het verdwijnt dan morgen uit de lijst.</p>` : '<p class="muted small">Niets besteld.</p>'}</section>`;
   } else {
     const offer = tab === 'offerte';
+    const finished = tab === 'afgerond';
     const list = projects.filter((p) => (offer ? isOffer(p) : !isOffer(p)));
     // zonder zoeken: enkel projecten waar iets te doen is (puntjes, materiaal, ingepland) of die nieuw zijn
-    const relevant = (p) => offer || p.id === openPid || items.some((t) => t.projectId === p.id && !t.confirmed && !isStock(t))
+    const relevant = (p) => offer || finished || p.id === openPid || items.some((t) => t.projectId === p.id && !t.confirmed && !isStock(t))
       || projectNeedLines(planning, p.id, { from: t0 }).length || plannedFrom.has(p.id) || (p.created_at ?? 0) > recent;
     const rows = list.map((p) => ({ id: p.id, label: labelOf(m, p.id), rel: relevant(p), done: offer && !!p.offer_done }));
     const nextPlan = new Map();
     for (const it of alive(planning.items)) if (it.date >= t0 && (!nextPlan.has(it.projectId) || it.date < nextPlan.get(it.projectId))) nextPlan.set(it.projectId, it.date);
     for (const r of rows) { r.conf = adminMode ? toConfirmOf(ctx, r.id) : 0; r.next = nextPlan.get(r.id) ?? null; if (r.conf) r.rel = true; }
-    rows.sort((a, b) => (b.conf > 0) - (a.conf > 0) || (a.next ? 0 : 1) - (b.next ? 0 : 1) || (a.next && b.next ? a.next.localeCompare(b.next) : 0) || a.label.localeCompare(b.label, 'nl'));
+    const doneAt = new Map(list.map((p) => [p.id, p.done_at ?? 0]));
+    if (finished) rows.sort((a, b) => doneAt.get(b.id) - doneAt.get(a.id) || a.label.localeCompare(b.label, 'nl'));
+    else rows.sort((a, b) => (b.conf > 0) - (a.conf > 0) || (a.next ? 0 : 1) - (b.next ? 0 : 1) || (a.next && b.next ? a.next.localeCompare(b.next) : 0) || a.label.localeCompare(b.label, 'nl'));
     const rowHtml = (r) => {
       const isOpen = r.id === openPid;
       const nt = todosOf(ctx, r.id).filter((t) => !t.done).length;
@@ -553,14 +602,14 @@ export function renderProjects(el, { ctx, admin = false }) {
         <p class="muted small pp-done-note">Opgemaakt, nog niet verkocht.</p>
         <div class="todo-groups">${doneRows.map(rowHtml).join('')}</div></details>` : '';
     body = rows.length ? `${openRows.length ? `<div class="todo-groups">${openRows.map(rowHtml).join('')}</div>` : ''}${doneHtml}<p class="muted small center" id="ppNoMatch" hidden>Geen project gevonden.</p>`
-      : `<section class="card"><p class="muted">${offer ? 'Nog geen offertes. Tik op + om er een te maken.' : 'Nog geen projecten.'}</p></section>`;
+      : `<section class="card"><p class="muted">${offer ? 'Nog geen offertes. Tik op + om er een te maken.' : finished ? 'Nog geen afgeronde projecten. Open een project bij Actueel en tik op ✓ Project afronden.' : 'Nog geen projecten.'}</p></section>`;
   }
 
   // beheer: nieuwe klanten (en projecten) van werknemers bevestigen of samenvoegen, bovenaan Actueel
   const newCust = adminMode && tab === 'actueel' ? alive(m.customers).filter((c) => c.pending).length : 0;
-  el.innerHTML = `<nav class="subtabs pp-tabs" aria-label="Soort">${[['actueel', '🏗️ Actueel'], ['offerte', '📄 Offerte'], ['stock', '🛒 Stock']].map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
+  el.innerHTML = `<nav class="subtabs pp-tabs" aria-label="Soort">${[['actueel', '🏗️ Actueel'], ['offerte', '📄 Offerte'], ['afgerond', '✓ Afgerond'], ['stock', '🛒 Stock']].map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
     ${newCust ? `<a class="pp-newcust" href="#beheer/nieuw"><span class="todo-pname">Nieuwe klanten te bevestigen</span><i class="nav-badge inline">${newCust}</i><span class="chev" aria-hidden="true">›</span></a>` : ''}
-    <div class="pp-search">${tab === 'stock' ? '<span class="pp-search-fill"></span>' : `<input type="search" id="ppSearch" class="todo-search" placeholder="🔍 Zoek ${tab === 'offerte' ? 'een offerte' : 'een project'}…" value="${esc(query)}" autocomplete="off" aria-label="Zoeken">`}
+    <div class="pp-search">${tab === 'stock' ? '<span class="pp-search-fill"></span>' : `<input type="search" id="ppSearch" class="todo-search" placeholder="🔍 Zoek ${tab === 'offerte' ? 'een offerte' : tab === 'afgerond' ? 'een afgerond project' : 'een project'}…" value="${esc(query)}" autocomplete="off" aria-label="Zoeken">`}
       <button type="button" class="fab-add" id="ppNew" aria-label="${tab === 'offerte' ? 'Nieuwe offerte' : tab === 'stock' ? 'Bij te bestellen toevoegen' : 'Nieuw project'}">+</button></div>
     ${body}`;
 

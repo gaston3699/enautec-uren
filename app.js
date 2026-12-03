@@ -137,6 +137,7 @@ function makeDriveB() {
 }
 let driveA = makeDriveA();
 let driveB = makeDriveB();
+let msFoldersMemo = null; // { at, p }: OneDrive-mappen, kort onthouden
 
 const STATUS = {
   ok: ['ok', `Bewaard in ${STORE_NAME}`],
@@ -311,11 +312,15 @@ const ctx = {
   /** OneDrive van het bedrijf (via de server): facturen, offertes, prijzen en tarieven. Demo: in de browser. */
   officeDrive: () => (TEST ? new TestOfficeDrive() : serverUrl() && adminHeaders() ? new ServerDrive(serverUrl, adminHeaders) : null),
   msFolders: async () => {
-    if (!TEST) return serverAdmin('/api/admin/ms/folders');
+    // kort onthouden: een scherm vraagt dit vaak meerdere keren na elkaar
+    if (!TEST) {
+      if (!msFoldersMemo || Date.now() - msFoldersMemo.at > 60000) msFoldersMemo = { at: Date.now(), p: serverAdmin('/api/admin/ms/folders').catch((e) => { msFoldersMemo = null; throw e; }) };
+      return msFoldersMemo.p;
+    }
     try { return { facturen: '', offertes: '', prijzen: '', ...JSON.parse(localStorage.getItem('enautec.testMsFolders') || '{}') }; } catch { return { facturen: '', offertes: '', prijzen: '' }; }
   },
   saveMsFolders: async (f) => {
-    if (!TEST) return serverAdmin('/api/admin/ms/folders', { method: 'PUT', body: JSON.stringify(f) });
+    if (!TEST) { msFoldersMemo = null; return serverAdmin('/api/admin/ms/folders', { method: 'PUT', body: JSON.stringify(f) }); }
     const cur = { ...(await ctx.msFolders()), ...f };
     localStorage.setItem('enautec.testMsFolders', JSON.stringify(cur));
     return cur;

@@ -176,10 +176,10 @@ export class Store {
   async _run(pullPaths) {
     this._setStatus('busy');
     try {
-      // bestanden tegelijk ophalen (4 tegelijk) in plaats van één na één
+      // bestanden tegelijk ophalen (6 tegelijk) in plaats van één na één
       const todo = [...new Set(pullPaths)];
       const worker = async () => { while (todo.length) await this.pull(todo.shift()); };
-      await Promise.all(Array.from({ length: Math.min(4, todo.length) }, worker));
+      await Promise.all(Array.from({ length: Math.min(6, todo.length) }, worker));
       for (const p of this.dirtyPaths()) await this.push(p);
       this._setStatus('ok');
     } catch (e) {

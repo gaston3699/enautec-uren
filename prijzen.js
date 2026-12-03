@@ -135,6 +135,32 @@ export function mergeItems(oldItems = [], newItems = []) {
 }
 
 /**
+ * Zelf aangepaste artikels (cfg.edits, per leverancier|code) toepassen op een lijst:
+ * een eigen omschrijving of eenheid blijft staan na een nieuwe prijslijst, een verwijderd artikel komt niet terug.
+ */
+export function applyEdits(items = [], supplier, edits = {}) {
+  const out = [];
+  for (const x of items) {
+    const e = edits?.[priceKey(supplier, x[0])];
+    if (!e) { out.push(x); continue; }
+    if (e.removed) continue;
+    const y = [...x];
+    if (e.desc != null) y[1] = e.desc;
+    if (e.unit != null) y[2] = e.unit;
+    out.push(y);
+  }
+  return out;
+}
+
+/** Alle artikels van één leverancier (gefilterd op woorden), met prijzen; voor "Alles tonen" */
+export function listItems(lists, supplier, q = '', cfg = null) {
+  const words = String(q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  return (lists[supplier]?.items ?? [])
+    .filter((x) => !words.length || words.every((w) => `${x[0]} ${x[1]}`.toLowerCase().includes(w)))
+    .map((x) => ({ supplier, code: x[0], desc: x[1], unit: x[2], ...priceOf(cfg ?? {}, supplier, x) }));
+}
+
+/**
  * Zoeken in de prijslijsten (code of woorden uit de omschrijving), hoogstens `limit` resultaten.
  * Met cfg: aankoopprijs, marge en verkoopprijs volgens priceOf.
  */
@@ -200,7 +226,10 @@ export class PriceBook {
 
   async allLists() {
     // gewiste leveranciers niet meer laden (en dus niet meer vinden bij zoeken)
-    for (const id of new Set([...Object.keys(this.cfg?.suppliers ?? {}).filter((k) => !this.cfg.suppliers[k]?.deleted), OWN.id])) await this.list(id);
+    // alle lijsten tegelijk ophalen (niet één na één); twee keer vragen = één keer laden
+    this._all ??= Promise.all([...new Set([...Object.keys(this.cfg?.suppliers ?? {}).filter((k) => !this.cfg.suppliers[k]?.deleted), OWN.id])].map((id) => this.list(id)))
+      .finally(() => { this._all = null; });
+    await this._all;
     return this.lists;
   }
 
@@ -332,6 +361,10 @@ export async function pricesView(view, ctx) {
   try { await book.allLists(); } catch (e) { view.innerHTML = `<div class="card error">${esc(e.message)}</div>`; return; }
   let query = '';
   let editing = null; // leverancier waarvan de instellingen open staan
+  let browse = null;  // leverancier waarvan de volledige lijst getoond wordt
+  let page = 0;
+  const PAGE = 100;
+  const supName = (id) => book.cfg.suppliers?.[id]?.name || book.lists[id]?.name || SUPPLIERS.find((s) => s.id === id)?.name || (id === OWN.id ? OWN.name : id);
 
   // na inlezen, eigen artikel of wissen: de lijst voor werknemers (zonder prijzen) bijwerken
   const publish = async (id) => {
@@ -382,38 +415,66 @@ export async function pricesView(view, ctx) {
       <p class="muted small">Sleep een prijslijst op een leverancier of ergens op deze kaart, of tik op Inlezen…</p>
       <ul class="pl-list">${known.map((s) => { const l = book.lists[s.id]; const kind = priceKind(s.id); return `<li class="drop-zone-row"><b>${esc(s.name)}</b>
         <span class="muted small">${l?.items.length ? `${l.items.length.toLocaleString('nl-BE')} artikels · ${esc(kind)} · bijgewerkt ${esc(dateOf(l.importedAt))}` : 'nog niet ingelezen'}</span>
-        <span class="row nowrap"><label class="btn secondary small">Inlezen…<input type="file" hidden accept=".xlsx,.csv,.txt,text/csv" data-import="${esc(s.id)}" data-name="${esc(s.name)}"></label>
+        <span class="row nowrap">${l?.items.length ? `<button type="button" class="link small" data-browse="${esc(s.id)}">${browse === s.id ? 'Getoond' : 'Alles tonen'}</button>` : ''}<label class="btn secondary small">Inlezen…<input type="file" hidden accept=".xlsx,.csv,.txt,text/csv" data-import="${esc(s.id)}" data-name="${esc(s.name)}"></label>
           <button type="button" class="link small" data-edit="${esc(s.id)}" aria-label="Instellingen ${esc(s.name)}">⚙︎</button></span>
         ${editing === s.id ? settingsHtml(s) : ''}</li>`; }).join('')}
-        <li><b>${OWN.name}</b><span class="muted small">${own ? `${own} artikel(s)` : 'zelf toegevoegd, zonder prijslijst'}</span><button type="button" class="btn secondary small" data-act="pl-add">＋ Artikel</button></li></ul>
+        <li><b>${OWN.name}</b><span class="muted small">${own ? `${own} artikel(s)` : 'zelf toegevoegd, zonder prijslijst'}</span><span class="row nowrap">${own ? `<button type="button" class="link small" data-browse="${OWN.id}">${browse === OWN.id ? 'Getoond' : 'Alles tonen'}</button>` : ''}<button type="button" class="btn secondary small" data-act="pl-add">＋ Artikel</button></span></li></ul>
       <form class="row pl-newsup" id="plNewSup"><input name="n" placeholder="Nieuwe leverancier, bv. Rexel of Loxone" autocomplete="off" aria-label="Naam nieuwe leverancier"><button class="secondary small">＋ Leverancier</button></form>
       <div id="plImport"></div>
       <p class="muted small pl-pub"><button type="button" class="link small" data-act="pl-pub">↻ Artikels voor werknemers bijwerken</button></p></section>
     <section class="card"><h2>Artikels, prijzen en marges${info(`Zoek op artikelcode of omschrijving. Pas de prijs of de marge aan per artikel. Een lege marge = de standaardmarge (${nl(cfg.margin ?? 0)} %, bij Instellingen → Tarieven), of bij een verkoopprijslijst de prijs uit de lijst. Een nieuwe prijslijst zet de prijs van de artikels in dat bestand terug op de lijstprijs.`)}</h2>
-      <input type="search" id="plSearch" class="todo-search" placeholder="🔍 Zoek een artikel…" value="${esc(query)}" autocomplete="off" aria-label="Zoek een artikel">
+      <input type="search" id="plSearch" class="todo-search" placeholder="🔍 ${browse ? `Zoek in ${esc(supName(browse))}…` : 'Zoek een artikel…'}" value="${esc(query)}" autocomplete="off" aria-label="Zoek een artikel">
       <div id="plResults"></div></section>`;
     const results = view.querySelector('#plResults');
-    const showResults = () => {
-      const ownMargins = Object.keys(cfg.margins).length;
-      if (!query.trim()) {
-        results.innerHTML = `<p class="muted small">${Object.values(book.lists).some((l) => l?.items.length) ? 'Typ om te zoeken.' : 'Nog geen artikels: lees een prijslijst in of voeg een eigen artikel toe.'}${ownMargins ? ` ${ownMargins} artikel(s) met een eigen marge.` : ''}</p>`;
-        return;
-      }
-      const hits = searchItems(book.lists, query, 50, cfg);
-      results.innerHTML = hits.length ? `<div class="table-wrap"><table class="pl-table"><thead><tr><th>Artikel</th><th class="num">Aankoop</th><th class="num">Marge</th><th class="num">Verkoop</th></tr></thead><tbody>
-        ${hits.map((x) => { const key = priceKey(x.supplier, x.code); const own2 = cfg.margins[key]; const fromList = x.list != null; return `<tr data-key="${esc(key)}" data-supplier="${esc(x.supplier)}" data-code="${esc(x.code)}">
-          <td><b>${esc(x.desc || x.code)}</b><br><small class="muted">${esc(book.lists[x.supplier]?.name ?? x.supplier)} · ${esc(x.code)}${x.unit ? ` · per ${esc(x.unit)}` : ''}${fromList ? ` · lijstprijs ${eur(x.list)}` : ''}</small></td>
+    const rowHtml = (x) => {
+      const key = priceKey(x.supplier, x.code); const own2 = cfg.margins[key]; const fromList = x.list != null;
+      return `<tr data-key="${esc(key)}" data-supplier="${esc(x.supplier)}" data-code="${esc(x.code)}">
+          <td><button type="button" class="link pl-open" data-open title="Artikel aanpassen of verwijderen"><b>${esc(x.desc || x.code)}</b> <span class="muted" aria-hidden="true">✎</span></button><br><small class="muted">${esc(supName(x.supplier))} · ${esc(x.code)}${x.unit ? ` · per ${esc(x.unit)}` : ''}${fromList ? ` · lijstprijs ${eur(x.list)}` : ''}</small></td>
           <td>${fromList && book.lists[x.supplier]?.items.find((i) => i[0] === x.code)?.[3] == null
             ? `<span class="muted small" title="Lijstprijs min de korting van de leverancier">${eur(x.net)}</span>`
             : `<span class="tar-in"><small class="muted">€</small><input class="pl-net" inputmode="decimal" value="${nl(x.net)}" aria-label="Aankoopprijs"></span>`}</td>
           <td><span class="tar-in"><input class="pl-margin ${own2 != null ? 'own' : ''}" inputmode="decimal" value="${nl(own2)}" placeholder="${nl(Math.round(x.margin * 10) / 10)}" aria-label="Marge in procent"><small class="muted">%</small></span></td>
-          <td class="num pl-sale">${eur(x.sale)}</td></tr>`; }).join('')}</tbody></table></div>
-        ${hits.length >= 50 ? '<p class="muted small">Enkel de eerste 50. Zoek verfijnen voor meer.</p>' : ''}`
+          <td class="num pl-sale">${eur(x.sale)}</td></tr>`;
+    };
+    const table = (rows) => `<div class="table-wrap"><table class="pl-table"><thead><tr><th>Artikel</th><th class="num">Aankoop</th><th class="num">Marge</th><th class="num">Verkoop</th></tr></thead><tbody>${rows.map(rowHtml).join('')}</tbody></table></div>`;
+    const showResults = () => {
+      const ownMargins = Object.keys(cfg.margins).length;
+      // "Alles tonen" van één leverancier: de volledige lijst per PAGE artikels, zoeken binnen die leverancier
+      if (browse) {
+        const all = listItems(book.lists, browse, query, cfg);
+        const pages = Math.max(1, Math.ceil(all.length / PAGE));
+        page = Math.min(page, pages - 1);
+        const nav = pages > 1 ? `<div class="row pl-pager"><button type="button" class="secondary small" data-page="-1" ${page ? '' : 'disabled'}>‹ Vorige</button>
+          <span class="muted small">${page * PAGE + 1}–${Math.min(all.length, (page + 1) * PAGE)} van ${all.length.toLocaleString('nl-BE')}</span>
+          <button type="button" class="secondary small" data-page="1" ${page < pages - 1 ? '' : 'disabled'}>Volgende ›</button></div>` : '';
+        results.innerHTML = `<p class="pl-browse"><b>${esc(supName(browse))}</b> · ${all.length.toLocaleString('nl-BE')} artikel(s)${query.trim() ? ' gevonden' : ''} <button type="button" class="link small" data-act="browse-close">✕ Sluiten</button></p>
+          ${all.length ? `${nav}${table(all.slice(page * PAGE, (page + 1) * PAGE))}${nav}` : '<p class="muted small">Niets gevonden.</p>'}`;
+        results.querySelector('[data-act=browse-close]').onclick = () => { browse = null; page = 0; draw(); };
+        results.querySelectorAll('[data-page]').forEach((b) => b.onclick = () => { page += Number(b.dataset.page); showResults(); results.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
+        return;
+      }
+      if (!query.trim()) {
+        results.innerHTML = `<p class="muted small">${Object.values(book.lists).some((l) => l?.items.length) ? 'Typ om te zoeken, of tik op <b>Alles tonen</b> bij een leverancier.' : 'Nog geen artikels: lees een prijslijst in of voeg een eigen artikel toe.'}${ownMargins ? ` ${ownMargins} artikel(s) met een eigen marge.` : ''}</p>`;
+        return;
+      }
+      const hits = searchItems(book.lists, query, 50, cfg);
+      results.innerHTML = hits.length ? `${table(hits)}
+        ${hits.length >= 50 ? '<p class="muted small">Enkel de eerste 50. Zoek verfijnen voor meer, of tik op Alles tonen bij een leverancier.</p>' : ''}`
         : '<p class="muted small">Niets gevonden.</p>';
     };
     showResults();
     const search = view.querySelector('#plSearch');
-    search.oninput = () => { query = search.value; showResults(); };
+    search.oninput = () => { query = search.value; page = 0; showResults(); };
+    // artikel aantikken: venster om omschrijving, eenheid, prijs en marge aan te passen of het artikel te verwijderen
+    results.onclick = (e) => {
+      const tr = e.target.closest('[data-open]')?.closest('tr[data-key]');
+      if (!tr) return;
+      editItemDialog(book, tr.dataset.supplier, tr.dataset.code, supName(tr.dataset.supplier)).then(async (changed) => {
+        if (!changed) return;
+        draw();
+        await publish(tr.dataset.supplier);
+      });
+    };
     // aankoopprijs of marge per artikel aanpassen (lege marge = standaard of de lijstprijs)
     results.onchange = async (e) => {
       const tr = e.target.closest('tr[data-key]');
@@ -467,6 +528,10 @@ export async function pricesView(view, ctx) {
     };
     // instellingen van een leverancier: naam, korting, wissen
     view.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => { editing = editing === b.dataset.edit ? null : b.dataset.edit; draw(); });
+    view.querySelectorAll('[data-browse]').forEach((b) => b.onclick = () => {
+      browse = b.dataset.browse; page = 0; query = ''; draw();
+      view.querySelector('#plResults').scrollIntoView({ block: 'start', behavior: 'smooth' });
+    });
     const form = view.querySelector('form.pl-sup');
     if (form) {
       const id = form.dataset.sup;
@@ -498,6 +563,90 @@ export async function pricesView(view, ctx) {
     }
   };
   draw();
+}
+
+/**
+ * Venster: één artikel uit een prijslijst aanpassen (omschrijving, eenheid, prijs, marge) of verwijderen.
+ * Een eigen omschrijving of eenheid en een verwijdering worden onthouden in cfg.edits, zodat een nieuwe
+ * prijslijst ze niet terugzet. Geeft true terug als er iets bewaard werd.
+ */
+function editItemDialog(book, supplier, code, supplierName) {
+  return new Promise((resolve) => {
+    const item = book.lists[supplier]?.items.find((x) => x[0] === code);
+    if (!item) { resolve(false); return; }
+    const key = priceKey(supplier, code);
+    const p = priceOf(book.cfg, supplier, item);
+    const own = book.cfg.margins?.[key];
+    const hasNet = item[3] != null;
+    const hasList = item[4] != null;
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-backdrop';
+    wrap.innerHTML = `<form class="modal pl-edit" role="dialog" aria-modal="true" aria-labelledby="plEditT">
+      <h2 id="plEditT">Artikel aanpassen</h2>
+      <p class="muted small">${esc(supplierName)} · code ${esc(code)}</p>
+      <div class="form-grid">
+        <label style="grid-column:1/-1"><span>Omschrijving</span><input name="desc" value="${esc(item[1])}" autocomplete="off" required></label>
+        <label><span>Eenheid</span><input name="unit" value="${esc(item[2])}" placeholder="st, m, …" autocomplete="off"></label>
+        ${hasNet || !hasList ? `<label><span>Aankoopprijs (€)</span><input name="net" inputmode="decimal" value="${nl(item[3])}" autocomplete="off" required></label>`
+          : `<label><span>Aankoopprijs</span><input value="${esc(eur(p.net))}" disabled title="Lijstprijs min de korting van de leverancier"></label>`}
+        ${hasList ? `<label><span>Verkoopprijs / lijstprijs (€)</span><input name="list" inputmode="decimal" value="${nl(item[4])}" autocomplete="off" required></label>` : ''}
+        <label><span>Marge (%)${info('Leeg = de standaardmarge, of bij een lijst met verkoopprijzen de prijs uit de lijst.')}</span><input name="margin" inputmode="decimal" value="${nl(own)}" placeholder="${nl(Math.round(p.margin * 10) / 10)}" autocomplete="off"></label>
+      </div>
+      <p class="muted small">Een aangepaste omschrijving of eenheid blijft behouden als je later een nieuwe prijslijst inleest; de prijs wordt dan wel bijgewerkt.</p>
+      <div class="row modal-actions"><button type="button" class="link danger" data-a="del">Verwijderen</button><span style="flex:1"></span>
+        <button type="button" class="secondary" data-a="x">Annuleren</button><button class="primary">Bewaren</button></div></form>`;
+    const f = wrap.querySelector('form');
+    const close = (v) => { wrap.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') close(false); };
+    document.addEventListener('keydown', onKey);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) close(false); });
+    f.querySelector('[data-a=x]').onclick = () => close(false);
+    f.querySelector('[data-a=del]').onclick = async () => {
+      wrap.style.display = 'none';
+      const ok = await confirmDialog({ title: 'Artikel verwijderen?', text: `"${item[1] || code}" verdwijnt uit ${supplierName}. Ook bij een nieuwe prijslijst komt het niet terug.`, ok: 'Verwijderen', cancel: 'Annuleren' });
+      wrap.style.display = '';
+      if (!ok) return;
+      try {
+        await book.changeList(supplier, supplierName, (l) => { l.items = l.items.filter((x) => x[0] !== code); });
+        await book.change((c) => { c.edits = { ...(c.edits ?? {}), [key]: { removed: true } }; delete c.margins[key]; });
+        toast('Artikel verwijderd', 'ok');
+        close(true);
+      } catch (err) { toast(err.message, 'err'); }
+    };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const el = f.elements;
+      const desc = el.desc.value.trim();
+      const unit = el.unit.value.trim();
+      const net = el.net ? num(el.net.value) : undefined;
+      const list = el.list ? num(el.list.value) : undefined;
+      const margin = el.margin.value.trim() ? num(el.margin.value) : null;
+      if (!desc) return toast('Geef een omschrijving.', 'err');
+      if (net !== undefined && (net === null || net < 0)) return toast('Vul een geldige aankoopprijs in.', 'err');
+      if (list !== undefined && (list === null || list < 0)) return toast('Vul een geldige verkoopprijs in.', 'err');
+      if (el.margin.value.trim() && margin === null) return toast('Vul een geldige marge in.', 'err');
+      const renamed = desc !== item[1] || unit !== item[2];
+      try {
+        await book.changeList(supplier, supplierName, (l) => {
+          l.items = l.items.map((x) => {
+            if (x[0] !== code) return x;
+            const y = [x[0], desc, unit, net !== undefined ? net : x[3]];
+            const sale = list !== undefined ? list : x[4];
+            if (sale != null) y.push(sale);
+            return y;
+          });
+        });
+        await book.change((c) => {
+          if (margin === null) delete c.margins[key]; else c.margins[key] = margin;
+          if (renamed) c.edits = { ...(c.edits ?? {}), [key]: { desc, unit } };
+        });
+        toast('Artikel bewaard', 'ok');
+        close(true);
+      } catch (err) { toast(err.message, 'err'); }
+    };
+    document.body.append(wrap);
+    f.elements.desc.focus();
+  });
 }
 
 /** Eigen artikel toevoegen (zonder prijslijst) */
@@ -589,7 +738,8 @@ async function importFlow(box, book, file, supplierId, supplierName, done) {
       e.target.disabled = true;
       e.target.textContent = 'Bewaren…';
       try {
-        const saved2 = await book.changeList(id, name, (l) => { l.items = mergeItems(l.items, items); l.file = file.name; l.importedAt = Date.now(); });
+        // zelf aangepaste omschrijvingen en verwijderde artikels blijven zoals ze waren
+        const saved2 = await book.changeList(id, name, (l) => { l.items = applyEdits(mergeItems(l.items, items), id, book.cfg.edits); l.file = file.name; l.importedAt = Date.now(); });
         // naam, korting en andere instellingen van de leverancier behouden
         await book.change((c) => { c.suppliers[id] = { ...(c.suppliers[id] ?? {}), name, deleted: false, ...(d !== undefined ? { discount: d } : {}), map: { ...map, headerSig: header.join('|') }, importedAt: Date.now(), file: file.name, count: saved2.items.length }; });
         toast(`Prijslijst ${name} bijgewerkt (${items.length} artikels)`, 'ok');

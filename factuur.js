@@ -3,7 +3,7 @@
 // naar OneDrive in <map facturen>/<jaar>/Q<kwartaal> volgens de factuurdatum. Enkel voor het beheer.
 import { esc, info, toast, alive, projectLabel } from './ui.js';
 import { today, localTime, fmtDate, isDate, datesBetween, shiftDate } from './time.js';
-import { workTypeName } from './projects.js';
+import { workTypeName, isDone } from './projects.js';
 import { KINDS } from './engine.js';
 import { invoiceFolder } from './msdrive.js';
 import { openBook, salePrice, marginOf, priceKey, round2, parseInput, searchItems, priceOf } from './prijzen.js';
@@ -128,6 +128,17 @@ async function readRegister(drive, folders) {
   const r = await drive.readJson(registerPath(folders));
   return { list: r?.data?.invoices ?? [], eTag: r?.eTag ?? null };
 }
+let invMemo = null; // { at, p }
+/** Alle factuurbijlagen uit het register (beheer); kort onthouden. [] zonder OneDrive of zonder map. */
+export async function invoicesOf(ctx, { fresh = false } = {}) {
+  const drive = ctx.officeDrive?.();
+  if (!drive) return [];
+  if (fresh || !invMemo || Date.now() - invMemo.at > 60000) {
+    invMemo = { at: Date.now(), p: (async () => { const folders = await ctx.msFolders(); return folders.facturen ? (await readRegister(drive, folders)).list : []; })() };
+    invMemo.p.catch(() => { invMemo = null; });
+  }
+  return invMemo.p;
+}
 async function addToRegister(drive, folders, entry) {
   for (let i = 0; i < 3; i++) {
     const { list, eTag } = await readRegister(drive, folders);
@@ -233,6 +244,9 @@ const eur = (n) => (n == null ? '—' : new Intl.NumberFormat('nl-BE', { style: 
 const nl = (v) => (v == null ? '' : String(v).replace('.', ','));
 const safeName = (s) => String(s ?? '').replace(/[\\/:*?"<>|#%]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 80);
 let form = null; // onthouden tussen het hertekenen: { pid, from, to, date }
+let preset = null; // { pid, from } vanuit Te factureren
+/** Factuurbijlage openen met een project al gekozen (vanuit Te factureren) */
+export const presetInvoice = (pid, from) => { preset = { pid, from }; };
 
 export async function invoiceView(view, ctx, { loadRegs }) {
   const book = await openBook(view, ctx);
@@ -243,17 +257,29 @@ export async function invoiceView(view, ctx, { loadRegs }) {
     view.innerHTML = `<section class="card"><p class="warn-text">Kies eerst de OneDrive-map voor de facturen.</p><a class="btn primary" href="#beheer/mappen">Naar OneDrive-mappen</a></section>`;
     return;
   }
+  // prijslijsten al op de achtergrond laden terwijl je het project en de periode kiest
+  const listsP = book.allLists().catch(() => null);
   const m = ctx.master();
-  // enkel projecten in regie (offertes en projecten op offerte krijgen een nacalculatie)
-  const projects = alive(m.projects).filter((p) => p.stage !== 'offerte' && p.billing !== 'offerte').sort((a, b) => projectLabel(a, m).localeCompare(projectLabel(b, m), 'nl'));
+  // enkel projecten in regie (offertes en projecten op offerte krijgen een nacalculatie); lopende eerst, afgeronde apart
+  const byLabel = (a, b) => projectLabel(a, m).localeCompare(projectLabel(b, m), 'nl');
+  const regie = alive(m.projects).filter((p) => p.stage !== 'offerte' && p.billing !== 'offerte');
+  const running = regie.filter((p) => !isDone(p)).sort(byLabel);
+  const done = regie.filter(isDone).sort(byLabel);
   let register = [];
   try { register = (await readRegister(drive, folders)).list; } catch (e) { toast(e.message, 'err'); }
   const lastOf = (pid) => register.filter((r) => r.projectId === pid).sort((a, b) => b.to.localeCompare(a.to))[0] ?? null;
   form ??= { pid: '', from: `${today().slice(0, 7)}-01`, to: today(), date: today() };
+  // vanuit "Te factureren": dat project meteen kiezen, vanaf de dag na de vorige bijlage
+  if (preset?.pid) {
+    const l = lastOf(preset.pid);
+    form = { ...form, pid: preset.pid, from: preset.from ?? (l ? shiftDate(l.to, 1) : form.from), to: today() };
+    preset = null;
+  }
+  const opt = (p) => `<option value="${esc(p.id)}" ${p.id === form.pid ? 'selected' : ''}>${esc(projectLabel(p, m))}</option>`;
 
   view.innerHTML = `<section class="card"><h2>Factuurbijlage maken${info('Voor projecten in regie. Enkel bevestigde dagen. Je ziet eerst een concept dat je kan aanpassen; pas bij Afronden komen de bijlage en de urenlijst op OneDrive.')}</h2>
     <form class="form-grid" id="fbForm">
-      <label style="grid-column:1/-1"><span>Project</span><select name="pid" required><option value="">— kies een project —</option>${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === form.pid ? 'selected' : ''}>${esc(projectLabel(p, m))}</option>`).join('')}</select></label>
+      <label style="grid-column:1/-1"><span>Project</span><select name="pid" required><option value="">— kies een project —</option>${running.map(opt).join('')}${done.length ? `<optgroup label="Afgerond">${done.map(opt).join('')}</optgroup>` : ''}</select></label>
       <label><span>Van</span><input type="date" name="from" value="${form.from}" required></label>
       <label><span>Tot</span><input type="date" name="to" value="${form.to}" required></label>
       <label><span>Factuurdatum</span><input type="date" name="date" value="${form.date}" required></label>
@@ -280,8 +306,7 @@ export async function invoiceView(view, ctx, { loadRegs }) {
     const box = view.querySelector('#fbConcept');
     box.innerHTML = '<p class="muted">Uren en materiaal ophalen…</p>';
     try {
-      const regs = await loadRegs(form.from, form.to);
-      await book.allLists();
+      const [regs] = await Promise.all([loadRegs(form.from, form.to), listsP.then(() => book.allLists())]);
       const data = gatherProject(ctx.master(), regs, form.pid, form.from, form.to);
       const concept = buildConcept(ctx.master(), data, book.cfg, book.lists);
       const overlap = register.filter((r) => r.projectId === form.pid && r.from <= form.to && r.to >= form.from);
@@ -403,6 +428,7 @@ function conceptView(box, { ctx, book, drive, folders, data, concept, overlap, f
         id: `${fm.pid}|${fm.from}|${fm.to}|${Date.now()}`, projectId: fm.pid, project: pname, customer: customer?.name ?? '', from: fm.from, to: fm.to, date: fm.date,
         total: t.total, hours: t.hours, travel: t.travel, material: t.material, files: [`${folder}/${names.bijlage}`, `${folder}/${names.uren}`], at: Date.now(), by: ctx.me?.()?.username ?? 'beheer',
       });
+      invMemo = null;
       toast('Factuurbijlage afgerond', 'ok');
       box.innerHTML = `<section class="card"><p class="ok-text">✔ Bewaard op OneDrive in <b>${esc(folder)}</b>:</p>
         <ul><li>${r1?.webUrl ? `<a href="${esc(r1.webUrl)}" target="_blank" rel="noopener">${esc(names.bijlage)}</a>` : esc(names.bijlage)}</li>
@@ -415,6 +441,49 @@ function conceptView(box, { ctx, book, drive, folders, data, concept, overlap, f
   };
 
   draw();
+}
+
+// ---------- Te factureren ----------
+/**
+ * Projecten in regie met bevestigde uren of materiaal na de laatste factuurbijlage (binnen from–to).
+ * → [{ project, since, lastTo, hours, mats, open }] (oudste eerst)
+ */
+export function toInvoice(master, regs, invoices, from, to) {
+  const out = [];
+  for (const p of alive(master.projects)) {
+    if (p.stage === 'offerte' || p.billing === 'offerte') continue;
+    const last = invoices.filter((x) => x.projectId === p.id).sort((a, b) => b.to.localeCompare(a.to))[0] ?? null;
+    const start = last && shiftDate(last.to, 1) > from ? shiftDate(last.to, 1) : from;
+    if (start > to) continue;
+    const d = gatherProject(master, regs, p.id, start, to);
+    if (!d.segs.length && !d.mats.length && !d.open.length) continue;
+    const min = d.segs.filter((s) => WORK_KINDS.has(s.kind) || TRAVEL_KINDS.has(s.kind)).reduce((t, s) => t + Math.round((s.end - s.start) / 60000), 0);
+    const dates = [...d.segs.map((s) => s.date), ...d.mats.map((x) => x.date), ...d.open.map((x) => x.date)].sort();
+    out.push({ project: p, since: dates[0], start, lastTo: last?.to ?? null, hours: h2(min), mats: d.mats.length, open: d.open.length });
+  }
+  return out.sort((a, b) => a.since.localeCompare(b.since));
+}
+
+const TO_INVOICE_MONTHS = 6;
+/** Facturatie → Te factureren */
+export async function toInvoiceView(view, ctx, { loadRegs }) {
+  if (!ctx.officeDrive?.()) { view.innerHTML = '<section class="card"><p class="warn-text">Dit toestel heeft geen beheerrechten op de server.</p></section>'; return; }
+  const to = today();
+  const from = `${shiftDate(`${to.slice(0, 7)}-15`, -30 * (TO_INVOICE_MONTHS - 1)).slice(0, 7)}-01`;
+  view.innerHTML = '<p class="muted">Uren en facturen ophalen…</p>';
+  let rows;
+  try {
+    const [invoices, regs] = await Promise.all([invoicesOf(ctx, { fresh: true }), loadRegs(from, to)]);
+    rows = toInvoice(ctx.master(), regs, invoices, from, to);
+  } catch (e) { view.innerHTML = `<div class="card error">${esc(e.message)}</div>`; return; }
+  const m = ctx.master();
+  const d = (x) => fmtDate(x, { day: 'numeric', month: 'short' });
+  view.innerHTML = `<section class="card"><h2>Te factureren${info(`Projecten in regie met uren of materiaal na de laatste factuurbijlage. Er wordt gekeken vanaf ${dLong(from)}. Een project verdwijnt hier zodra de bijlage afgerond is.`)}</h2>
+    ${rows.length ? `<ul class="pl-list ti-list">${rows.map((r, i) => `<li><b>${esc(projectLabel(r.project, m))}</b>${isDone(r.project) ? ' <span class="pill">afgerond</span>' : ''}
+      <span class="muted small">${r.hours ? `${nl(r.hours)} u` : 'geen uren'}${r.mats ? ` · ${r.mats} materiaalregel${r.mats === 1 ? '' : 's'}` : ''} · sinds ${esc(d(r.since))}${r.lastTo ? ` · vorige bijlage tot ${esc(d(r.lastTo))}` : ' · nog nooit gefactureerd'}${r.open ? ` · <span class="warn-text">${r.open} dag(en) nog niet bevestigd</span>` : ''}</span>
+      <a class="btn secondary small" href="#beheer/bijlage" data-ti="${i}">Bijlage maken</a></li>`).join('')}</ul>`
+      : '<p class="ok-text">✔ Alles is gefactureerd.</p>'}</section>`;
+  view.querySelectorAll('[data-ti]').forEach((a) => a.onclick = () => { const r = rows[Number(a.dataset.ti)]; presetInvoice(r.project.id, r.start); });
 }
 
 // ---------- Nacalculatie (projecten op offerte) ----------

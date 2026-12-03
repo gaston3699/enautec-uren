@@ -8,6 +8,38 @@ export function invoiceFolder(base, date) {
   return `${String(base ?? '').replace(/\/+$/, '')}/${y}/Q${Math.ceil(mo / 3)}`.replace(/^\/+/, '');
 }
 
+// ---------- Cache op het toestel van het beheer (IndexedDB) ----------
+// Prijslijsten kunnen groot zijn; met de cache komt enkel een gewijzigd bestand opnieuw over het net.
+// Zonder IndexedDB (privévenster, tests) werkt alles gewoon zonder cache.
+let dbP = null;
+function cacheDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  dbP ??= new Promise((resolve) => {
+    try {
+      const req = indexedDB.open('enautec-onedrive', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('json');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch { resolve(null); }
+  });
+  return dbP;
+}
+async function cacheOp(mode, fn) {
+  const db = await cacheDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction('json', mode);
+      const req = fn(tx.objectStore('json'));
+      tx.oncomplete = () => resolve(req?.result ?? null);
+      tx.onerror = tx.onabort = () => resolve(null);
+    } catch { resolve(null); }
+  });
+}
+const cacheGet = (path) => cacheOp('readonly', (s) => s.get(path));
+const cachePut = (path, v) => cacheOp('readwrite', (s) => s.put(v, path));
+const cacheDel = (path) => cacheOp('readwrite', (s) => s.delete(path));
+
 export class ServerDrive {
   constructor(serverUrl, headers) { this.serverUrl = serverUrl; this.headers = headers; }
 
@@ -19,13 +51,23 @@ export class ServerDrive {
     return data;
   }
 
+  /**
+   * JSON lezen. Wat al op dit toestel staat (cache van het beheer), wordt niet opnieuw gedownload
+   * zolang het bestand op OneDrive niet gewijzigd is: de server antwoordt dan enkel "niet gewijzigd".
+   */
   async readJson(path) {
-    const d = await this.call(`/api/admin/ms/json?path=${encodeURIComponent(path)}`);
-    return d.missing ? null : { data: d.data, eTag: d.eTag };
+    const cached = await cacheGet(path);
+    const d = await this.call(`/api/admin/ms/json?path=${encodeURIComponent(path)}${cached?.eTag ? `&etag=${encodeURIComponent(cached.eTag)}` : ''}`);
+    if (d.notModified && cached) return { data: cached.data, eTag: cached.eTag };
+    if (d.missing) { cacheDel(path); return null; }
+    cachePut(path, { data: d.data, eTag: d.eTag });
+    return { data: d.data, eTag: d.eTag };
   }
 
-  writeJson(path, data, eTag) {
-    return this.call(`/api/admin/ms/json?path=${encodeURIComponent(path)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data, eTag: eTag ?? null }) });
+  async writeJson(path, data, eTag) {
+    const r = await this.call(`/api/admin/ms/json?path=${encodeURIComponent(path)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data, eTag: eTag ?? null }) });
+    if (r?.eTag) cachePut(path, { data, eTag: r.eTag });
+    return r;
   }
 
   upload(path, blob, contentType) {
