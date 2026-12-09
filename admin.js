@@ -998,8 +998,10 @@ export class Admin {
    * Dagen aantikken = selecteren; daarna project + werknemers kiezen en in één keer inplannen.
    * Bv. ma–vr Tomas en Gaston, daarna di–do ook Philippe.
    */
-  async planning(view) {
+  async planning(view, { employee = false } = {}) {
     const m = this.ctx.master();
+    // wie wijzigt (bewaard bij elk blokje dat ingepland of gewijzigd wordt)
+    const me = this.ctx.me?.()?.username ?? 'beheer';
     const emps = alive(m.employees).filter((e) => e.active !== false).sort(byName);
     const projects = alive(m.projects).filter((p) => p.active !== false).sort((a, b) => projectLabel(a, m).localeCompare(projectLabel(b, m), 'nl'));
     this.planView ??= 'week';
@@ -1012,7 +1014,7 @@ export class Admin {
       const list = Array.isArray(saved) ? saved.filter((u) => emps.some((e) => e.username === u)) : [];
       this.planOnly = list.length && list.length < emps.length ? new Set(list) : null;
     }
-    view.innerHTML = `<h1 class="page-title">Agenda</h1><div class="plan-admin">
+    view.innerHTML = `${employee ? `<a class="ios-back" href="#agenda/${this.planView === 'maand' ? 'maand' : 'week'}/${this.planDate ?? today()}"><span aria-hidden="true">‹</span> Agenda</a><h1 class="page-title">Agenda wijzigen</h1>` : '<h1 class="page-title">Agenda</h1>'}<div class="plan-admin">
       <div>${personPickHtml({ id: 'plWho', label: "Agenda's", empty: 'Niemand',
         people: emps.map((e) => ({ value: e.username, label: e.name })),
         selected: emps.filter((e) => !this.planOnly || this.planOnly.has(e.username)).map((e) => e.username) })}
@@ -1111,10 +1113,13 @@ export class Admin {
       const need = needOf(this.ctx.planning(), date, projectId);
       const time = items.map((i) => i.time).filter(Boolean).sort()[0] ?? '';
       const note = items.find((i) => i.note)?.note ?? '';
+      const lastIt = [...items].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).find((i) => i.by);
+      const lastBy = lastIt ? `${alive(m.employees).find((e) => e.username === lastIt.by)?.name ?? (lastIt.by === 'beheer' ? 'het beheer' : lastIt.by)}${lastIt.updated ? `, ${new Date(lastIt.updated).toLocaleString('nl-BE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}` : '';
       const wrap = document.createElement('div');
       wrap.className = 'modal-backdrop';
       wrap.innerHTML = `<form class="modal plan-edit" role="dialog" aria-modal="true" aria-labelledby="peTitle">
         <h2 id="peTitle">✎ ${esc(fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' }))}</h2>
+        ${lastBy ? `<p class="muted small">Laatst gewijzigd door ${esc(lastBy)}</p>` : ''}
         <label class="q-field"><span>Project</span><span class="sel-plus"><select name="projectId" required>${projOptions(projectId)}</select>
           <button type="button" class="round-plus" data-act="pe-new" aria-label="Nieuw project aanmaken" title="Nieuw project">+</button></span></label>
         ${personPickHtml({ name: 'who', label: 'Werknemers', empty: 'Niemand (= uitplannen)', people: emps.map((e) => ({ value: e.username, label: e.name })), selected: items.map((i) => i.username) })}
@@ -1245,6 +1250,8 @@ export class Admin {
       };
     };
     const refreshPast = async () => {
+      // werknemers: enkel de planning, niet de uren van iedereen
+      if (employee) return;
       const key = `${this.planView}|${this.planDate}|${[...(this.planOnly ?? [])].join(',')}`;
       this.pastKey = key;
       const cell = await adminPast();
@@ -1261,7 +1268,12 @@ export class Admin {
     };
     drawCal();
     refreshPast();
-    const save = (fn) => { this.ctx.store.change(PATHS.planning, { items: [] }, fn); drawCal(); };
+    // bewaren; bij elk blokje dat nu gewijzigd wordt: wie en wanneer
+    const save = (fn) => {
+      const t0 = Date.now();
+      this.ctx.store.change(PATHS.planning, { items: [] }, (pl) => { fn(pl); for (const it of pl.items ?? []) if ((it.updated ?? 0) >= t0) it.by = me; });
+      drawCal();
+    };
     // blokje naar een andere dag slepen: het hele blokje (alle mensen, uur, opmerking en materiaal) verhuist
     const nameOfProject = (projectId) => (projectId === LEAVE ? 'Verlof' : projectLabel(m.projects.find((p) => p.id === projectId), m));
     const dayName = (d) => fmtDate(d, { weekday: 'long', day: 'numeric', month: 'short' });
@@ -1351,7 +1363,7 @@ export class Admin {
       if (go && view.querySelector('#plCal').contains(go)) {
         e.preventDefault();
         // Dag = het dagoverzicht van die dag (alle werknemers)
-        if (go.dataset.v === 'dag') { this.date = go.dataset.d; location.hash = '#beheer/overzicht'; return; }
+        if (go.dataset.v === 'dag' && !employee) { this.date = go.dataset.d; location.hash = '#beheer/overzicht'; return; }
         this.planView = go.dataset.v; this.planDate = go.dataset.d;
         this.pastCell = null;
         drawCal();
@@ -1533,7 +1545,7 @@ export class Admin {
           iosRow({ icon: '🛰', color: '#007aff', label: 'Verzamelserver', value: esc(host), act: 'page:server' }),
         ], { header: 'Verbindingen' })}
         ${iosGroup([
-          iosRow({ icon: '⚖', color: '#ff9500', label: 'Regels', value: `${rules.minStayMin ?? 5} min`, act: 'page:rules' }),
+          iosRow({ icon: '⚖', color: '#ff9500', label: 'Regels', sub: s.employeesPlan ? 'werknemers mogen de agenda wijzigen' : '', value: `${rules.minStayMin ?? 5} min`, act: 'page:rules' }),
           iosRow({ icon: '🔒', color: '#8e8e93', label: 'Beheer-pincode', act: 'page:pin' }),
           iosRow({ icon: '🏷', color: '#5856d6', label: 'Loxone', act: 'page:loxone' }),
         ], { header: 'App' })}`;
@@ -1590,6 +1602,7 @@ export class Admin {
         <label><span>Minimale tijd op een gekende plek: begin of einde van een rit (min)</span><input type="number" name="minStayMin" value="${rules.minStayMin ?? 5}" min="3" max="60"></label>
         <label><span>Stilstand op onbekende plek telt vanaf (min)</span><input type="number" name="unknownMinStayMin" value="${rules.unknownMinStayMin ?? 20}" min="5" max="120"></label>
         <label class="check-row"><span>Woon-werkverkeer telt als arbeidstijd</span><input type="checkbox" class="ios-switch" name="homeTravelIsWork" ${rules.homeTravelIsWork ? 'checked' : ''}></label>
+        <label class="check-row"><span>Werknemers mogen de agenda wijzigen${info('Aan: werknemers krijgen bij Agenda → Week en Maand de knop ✎ Agenda wijzigen. Ze kunnen dan iedereen inplannen, verplaatsen en uitplannen, zoals in het beheer. Bij elk ingepland blokje staat wie het laatst wijzigde.')}</span><input type="checkbox" class="ios-switch" name="employeesPlan" ${s.employeesPlan ? 'checked' : ''}></label>
         <div><button class="primary">Opslaan</button></div>
       </form>
     </section>` : ''}
@@ -1668,6 +1681,7 @@ export class Admin {
         mm.settings = {
           ...mm.settings,
           rules: { ...(mm.settings?.rules ?? {}), minStayMin: Number(f.minStayMin.value), unknownMinStayMin: Number(f.unknownMinStayMin.value), homeTravelIsWork: f.homeTravelIsWork.checked },
+          employeesPlan: f.employeesPlan.checked,
           updated: Date.now(),
         };
       });

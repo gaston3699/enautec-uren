@@ -1043,6 +1043,14 @@ function agendaTabs(view, date, of = null) {
 async function viewAgenda([view = 'week', date, of] = []) {
   setNav('agenda');
   const me = device().username;
+  // ✎ Agenda wijzigen: dezelfde planner als het beheer, als de beheerder dat toelaat
+  if (view === 'wijzigen') {
+    if (!canEditAgenda()) return location.replace(`#agenda/week/${isDate(of) ? of : today()}`);
+    if (['week', 'maand'].includes(date)) admin.planView = date;
+    if (isDate(of)) admin.planDate = of;
+    $main.innerHTML = '<div class="agenda-edit"></div>';
+    return admin.planning($main.firstElementChild, { employee: true });
+  }
   if (!isDate(date)) date = today();
   if (view === 'dag') return location.replace(`#dag/${date}`);
   if (view === 'jaar') return viewYear(date);
@@ -1071,7 +1079,8 @@ async function viewAgenda([view = 'week', date, of] = []) {
     : pasts[0].p.cell(d, mode));
   const work = pasts.find((x) => x.u === me)?.p.work ?? 0;
   const footer = work ? `<div class="period-total"><span>Gewerkt ${view === 'week' ? 'deze week' : 'deze maand'}</span><b>${fmtHours(work)}</b></div>` : '';
-  $main.innerHTML = planningHtml({ master: ctx.master(), planning: ctx.planning(), username: me, of, view, date, nav: prefs().nav ?? null, agenda: true, pastHtml: pastCell, footer })
+  $main.innerHTML = (canEditAgenda() ? `<div class="ag-edit"><a class="btn secondary small" href="#agenda/wijzigen/${view}/${date}">✎ Agenda wijzigen</a></div>` : '')
+    + planningHtml({ master: ctx.master(), planning: ctx.planning(), username: me, of, view, date, nav: prefs().nav ?? null, agenda: true, pastHtml: pastCell, footer })
     + (mine ? openDaysButton(ctx, me) : '');
   // de dagen een voor een nakijken: na bevestigen meteen naar de volgende
   $main.querySelector('[data-confirm-run]')?.addEventListener('click', () => { try { sessionStorage.setItem(CONFIRM_RUN, '1'); } catch { /* geblokkeerd */ } });
@@ -1086,6 +1095,9 @@ async function viewAgenda([view = 'week', date, of] = []) {
     location.hash = `#agenda/${view}/${date}${v !== me ? `/${encodeURIComponent(v)}` : ''}`;
   });
 }
+
+/** Mag deze werknemer de agenda wijzigen? (Beheer → Instellingen → Regels) */
+const canEditAgenda = () => !!ctx.master().settings?.employeesPlan;
 
 /** Agenda, jaar: de gewerkte uren per maand (grafiek en tabel), zonder planning */
 async function viewYear(date) {
