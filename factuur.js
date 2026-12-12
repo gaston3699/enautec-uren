@@ -36,7 +36,8 @@ export function gatherProject(master, regs, pid, from, to) {
         if (s.kind === 'pauze') continue;
         segs.push({ date, employee, start: s.start, end: s.end, kind: s.kind, workType: s.workType ?? p?.work_type ?? null, km: Number(s.km) || 0, note: s.note ?? '' });
       }
-      for (const x of mm) mats.push({ date, employee, articleId: x.articleId ?? null, description: x.description ?? '', qty: Number(x.qty) || 0, unit: x.unit ?? '' });
+      // gekozen uit een prijslijst: leverancier en code mee (zo is de juiste prijs meteen gekend)
+      for (const x of mm) mats.push({ date, employee, articleId: x.articleId ?? null, description: x.description ?? '', qty: Number(x.qty) || 0, unit: x.unit ?? '', code: x.code ?? null, supplier: x.supplier ?? null });
     }
   }
   const k = (r) => `${r.date}|${r.employee}|${r.start ?? ''}`;

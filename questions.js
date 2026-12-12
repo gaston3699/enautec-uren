@@ -68,7 +68,6 @@ export async function syncPlaces(master, server, headers) {
     sites: alive(master.sites).map(({ id, type, name, address, lat, lon, radius_m, customer_id, employee_id, active }) => ({ id, type, name, address, lat, lon, radius_m, customer_id, employee_id, active })),
     customers: alive(master.customers).map(({ id, name }) => ({ id, name })),
     projects: alive(master.projects).map(({ id, code, name, customer_id, site_id, active }) => ({ id, code, name, customer_id, site_id, active })),
-    rules: master.settings?.rules ?? null, // voor de widget (uren van vandaag op de server berekend)
   };
   const body = JSON.stringify(data);
   let h = 0;
@@ -82,7 +81,7 @@ export async function syncPlaces(master, server, headers) {
   } catch { /* offline: volgende keer */ } finally { placesBusy = false; }
 }
 
-/** Planning van de komende weken (met het nodige materiaal) naar de server, voor het widget */
+/** Planning van de komende weken (met het nodige materiaal) naar de server, voor de melding "Morgen: …" */
 let planBusy = false;
 export async function syncPlanning(planning, server, headers) {
   if (planBusy || !server || !headers || !planning) return;
@@ -92,7 +91,8 @@ export async function syncPlanning(planning, server, headers) {
   const stamp = Math.max(0, ...[...(planning.items ?? []), ...(planning.needs ?? [])].map((x) => x.updated ?? 0));
   const data = {
     items: alive(planning.items).filter(inRange).map(({ date, username, projectId, note, time, updated }) => ({ date, username, projectId, note, time, updated })),
-    needs: alive(planning.needs).filter(inRange).map(({ date, projectId, lines, updated }) => ({ date, projectId, lines, updated })),
+    // materiaal van het project zelf (datum '*') hoort altijd mee, per dag enkel binnen het bereik
+    needs: alive(planning.needs).filter((x) => x.date === '*' || inRange(x)).map(({ date, projectId, lines, updated }) => ({ date, projectId, lines, updated })),
     // laatste wijziging (ook verwijderingen), zodat een oudere kopie de nieuwere niet overschrijft
     stamp,
   };

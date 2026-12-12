@@ -4,7 +4,7 @@
 import { summarize } from './engine.js';
 import { localTime, dayRange, fmtHours, fmtDate, today, shiftDate, datesBetween } from './time.js';
 import { PATHS } from './store.js';
-import { emptyReg, rulesFrom } from './day.js';
+import { emptyReg, rulesFrom, simpleSegs } from './day.js';
 import { esc, info } from './ui.js';
 import { isoDay, weekStart, weekNumber, monthDays, shiftMonth, holidayName, expectedMinutes } from './periods.js';
 
@@ -346,9 +346,13 @@ export function agendaPast(ctx, username, dates) {
   const work = Object.values(days).reduce((s, d) => s + d.tot.work, 0);
   // zelfde uurbereik voor alle dagen (zoals "De dag in beeld", maar op één lijn per dag)
   const range = hourRange(Object.entries(days).map(([date, d]) => ({ date, segs: d.segs })), dates[0]);
+  // zonder "Uren in detail" (Instellingen → Weergave): ritten in de kleur van hun blok, zoals op Dag
+  const simple = !ctx.prefs?.().detail;
+  const rules = simple ? rulesFrom(ctx.master()) : null;
   const cell = (d, mode) => {
     START = start;
-    const s = days[d];
+    const s0 = days[d];
+    const s = s0 && simple ? { ...s0, segs: simpleSegs(s0.segs, rules) } : s0;
     if (!s) {
       if (isMissing(d, s)) return mode === 'week' ? '<span class="ag-past miss">Geen uren ingegeven</span>' : '<span class="ag-past miss">!</span>';
       return mode === 'week' ? '<span class="muted small">—</span>' : '';

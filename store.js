@@ -63,7 +63,33 @@ export class Store {
     try { return JSON.parse(localStorage.getItem(PREFIX + path) || 'null'); } catch { return null; }
   }
   _write(path, entry) {
-    try { localStorage.setItem(PREFIX + path, JSON.stringify(entry)); } catch (e) { this.lastError = 'Opslag op dit toestel is vol of geblokkeerd.'; }
+    const text = JSON.stringify(entry);
+    const done = () => { this.full = false; return true; };
+    try { localStorage.setItem(PREFIX + path, text); return done(); } catch { /* vol: hieronder plaats maken */ }
+    // Opslag vol: oudere uren die al in de opslag staan (niet gewijzigd) weghalen;
+    // die worden opnieuw opgehaald als ze nodig zijn. Daarna nog eens proberen.
+    for (const p of this._cachedRegs(path)) localStorage.removeItem(PREFIX + p);
+    try { localStorage.setItem(PREFIX + path, text); return done(); } catch { /* nog altijd vol */ }
+    this.full = true;
+    this._setStatus('error', 'De opslag op dit toestel is vol: deze wijziging kon niet bewaard worden.');
+    this.onFull?.();
+    return false;
+  }
+
+  /** Bewaarde urenbestanden die zonder verlies weg mogen: niet gewijzigd en ouder dan vorige maand
+   *  (deze en vorige maand blijven staan, ook voor gebruik zonder internet) */
+  _cachedRegs(except) {
+    const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1);
+    const keepFrom = d.toISOString().slice(0, 7);
+    const out = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k?.startsWith(PREFIX) || !k.includes('/registraties/')) continue;
+      const p = k.slice(PREFIX.length);
+      const month = p.match(/\/registraties\/(\d{4}-\d{2})\//)?.[1];
+      if (p !== except && month && month < keepFrom && !this._read(p)?.dirty) out.push(p);
+    }
+    return out.sort();
   }
 
   /** Inhoud van een bestand (kopie), of de standaardwaarde */
@@ -79,9 +105,9 @@ export class Store {
     const e = this._read(path) ?? { data: clone(fallback), eTag: null };
     const data = clone(e.data);
     fn(data);
-    this._write(path, { ...e, data, dirty: true });
+    const ok = this._write(path, { ...e, data, dirty: true });
     this._emit(path, 'local');
-    this.schedulePush();
+    if (ok) this.schedulePush();
     return data;
   }
 
@@ -120,12 +146,11 @@ export class Store {
     const e = this._read(path);
     if (!remote || remote.unchanged) return; // niets nieuws (en niets gedownload)
     if (e?.eTag === remote.eTag && !e.dirty) return; // niets nieuws
-    if (e?.dirty) {
-      this._write(path, { data: mergeDoc(e.data, remote.data), eTag: remote.eTag, dirty: true });
-    } else {
-      this._write(path, { data: remote.data, eTag: remote.eTag, dirty: false });
-    }
-    this._emit(path, 'remote');
+    const data = e?.dirty ? mergeDoc(e.data, remote.data) : remote.data;
+    this._write(path, { data, eTag: remote.eTag, dirty: !!e?.dirty });
+    // enkel melden als de inhoud echt veranderde (bv. niet na het terugkrijgen van je eigen bewaarde versie):
+    // anders wordt het scherm voor niets opnieuw getekend
+    if (JSON.stringify(data) !== JSON.stringify(e?.data ?? null)) this._emit(path, 'remote');
   }
 
   /** Stuur lokale wijzigingen naar OneDrive (bij conflict: samenvoegen en opnieuw) */
@@ -181,7 +206,8 @@ export class Store {
       const worker = async () => { while (todo.length) await this.pull(todo.shift()); };
       await Promise.all(Array.from({ length: Math.min(6, todo.length) }, worker));
       for (const p of this.dirtyPaths()) await this.push(p);
-      this._setStatus('ok');
+      // een volle opslag blijft gemeld (niet stil overschrijven met "ok")
+      if (!this.full) this._setStatus('ok');
     } catch (e) {
       this._handleError(e);
     }

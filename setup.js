@@ -2,15 +2,11 @@
 //  1. App op het beginscherm (al gebeurd: aanmelden op een gsm kan enkel in de app op het beginscherm)
 //  2. Meldingen aanzetten
 //  3. OwnTracks instellen (klaar zodra de eerste locatie binnenkomt)
-//  4. Widget (iPhone: Scriptable; klaar zodra het widget de eerste keer gegevens ophaalt)
+//  4. iPhone: OwnTracks elke werkdag automatisch laten openen
 import { esc, toast, copyText, info } from './ui.js';
 import { pushSupport, enablePush, currentSubscription } from './questions.js';
 
 const MIN = 60000;
-
-import { SCRIPT_VERSION, widgetScript } from './widget-script.js';
-
-export { SCRIPT_VERSION, widgetScript };
 
 /** Scherm "Zet de app op je beginscherm" (op een gsm in de browser, vóór het aanmelden) */
 export function installHtml({ ios, canPrompt, installed }) {
@@ -31,7 +27,6 @@ const ALL_STEPS = [
   ['push', '🔔', 'Meldingen'],
   ['owntracks', '📍', 'OwnTracks'],
   ['auto', '⏰', 'Automatisch'], // enkel iPhone
-  ['widget', '🧩', 'Widget'],
 ];
 
 /** Uitleg: OwnTracks elke werkdag zelf laten openen (Opdrachten-app op iPhone), met tekeningen */
@@ -88,7 +83,7 @@ const tap = (inner, label = 'Tik hier', cls = '') => `<span class="ph-tap ${cls}
 const phone = (title, body, { back = false, left = '', right = '' } = {}) => `<div class="ph" aria-hidden="true">
   <div class="ph-top">${left || (back ? '<span class="ph-back">‹</span>' : '<span></span>')}<b>${title}</b><span>${right}</span></div>
   <div class="ph-body">${body}</div></div>`;
-/** ronde + onderaan in het midden (Scriptable, Opdrachten) */
+/** ronde + onderaan in het midden (Opdrachten) */
 const fab = (label = 'Tik op +') => `<div class="ph-fabrow">${tap('<span class="ph-fab">+</span>', label)}</div>`;
 /** genummerde stap met uitleg en één tekening, of een lijst [tekst, tekening] (a, b, c…) */
 const guideStep = (n, title, text, pic = '') => `<li class="ot-step"><div class="ot-num">${n}</div><div class="ot-txt"><h3>${title}</h3>${text}</div>${!pic ? ''
@@ -119,65 +114,13 @@ export function homeGuideHtml() {
     guideStep(4, 'Open de app via het nieuwe icoon',
       `<p>Ga naar je beginscherm. Daar staat nu <b>Enautec Uren</b> met het Enautec-logo. Tik erop en meld je daar aan.</p>
        <p class="muted small">Meld je aan in de app op je beginscherm, niet hier in Safari: Safari en de app onthouden elk iets anders.</p>`,
-      phone('', `<div class="ph-icons">${['<span class="ph-appicon still"><span style="background:#1b2a4a">{ }</span><small>Scriptable</small></span>', `<span class="ph-appicon still">${tap('<span style="background:#fff">🎄</span>', 'Tik', 'l')}<small>Enautec Uren</small></span>`, '<span class="ph-appicon still"><span style="background:#4a6fb5">📍</span><small>OwnTracks</small></span>'].join('')}</div>`)),
+      phone('', `<div class="ph-icons">${['<span class="ph-appicon still"><span style="background:#34c759">🗺</span><small>Kaarten</small></span>', `<span class="ph-appicon still">${tap('<span style="background:#fff">🎄</span>', 'Tik', 'l')}<small>Enautec Uren</small></span>`, '<span class="ph-appicon still"><span style="background:#4a6fb5">📍</span><small>OwnTracks</small></span>'].join('')}</div>`)),
   ];
   return `<ol class="ot-guide">${steps.join('')}</ol>
     <details><summary>Zie je geen ≡ in de adresbalk? (oudere iPhone)</summary>
       <p class="muted small">Tik onderaan in het midden op <b>Deel</b> (vierkantje met een pijl omhoog ⬆︎), scrol en tik op <b>Zet op beginscherm</b> → <b>Voeg toe</b>.</p></details>`;
 }
 
-/**
- * Widget (Scriptable) instellen, met tekeningen. copyHtml = de knop om het script te kopiëren.
- */
-export function widgetGuideHtml(copyHtml = '') {
-  const icon = (bg, t, label) => `<span class="ph-appicon"><span style="background:${bg}">${t}</span><small>${label}</small></span>`;
-  const menu = (items) => `<div class="ph-menu">${items.join('')}</div>`;
-  const steps = [
-    guideStep(1, 'Scriptable installeren',
-      `<p>Tik op de knop. De App Store opent. Tik daar op <b>Download</b> (of het wolkje ☁️). Daarna kom je terug naar deze app.</p>
-       <a class="btn secondary" href="https://apps.apple.com/app/scriptable/id1405459188" target="_blank" rel="noopener">📲 Scriptable in de App Store</a>`,
-      phone('App Store', `<div class="ph-app"><span class="ph-icon" style="background:#1b2a4a">{ }</span><span><b>Scriptable</b><small>Automation with JavaScript</small></span>${tap('<span class="ph-btn">Download</span>')}</div>`)),
-    guideStep(2, 'Het script kopiëren',
-      `<p>Tik op de knop. Je gsm onthoudt nu het script (zoals bij kopiëren en plakken van een tekst).</p>${copyHtml}`),
-    guideStep(3, 'Het script in Scriptable plakken', '<p>Open de app <b>Scriptable</b> (zwart icoon met <b>{ }</b>).</p>', [
-      ['Tik <b>onderaan in het midden</b> op de ronde <b>+</b>.',
-        phone('All Scripts', `<div class="ph-search">🔍 Zoek</div><div class="ph-empty">▢<br><b>No Scripts</b></div>${fab()}`, { back: true })],
-      ['Je ziet een leeg blad. <b>Tik in het lege blad</b> en kies <b>Plak</b>. Er komt veel tekst: dat is goed.',
-        phone('Untitled Script ⌄', `<div class="ph-code"><span>1</span>${tap('<span class="ph-paste">Plak</span>', 'Tik in het blad → Plak', 'l')}</div>`, { left: '<span class="ph-x">✕</span>' })],
-    ]),
-    guideStep(4, 'Een naam geven en testen', '', [
-      ['Tik bovenaan op <b>Untitled Script ⌄</b> en daarna op <b>Wijzig naam</b>. Typ <b>Enautec</b>.',
-        phone(tap('Untitled Script ⌄', 'Tik hier'), `${menu([`<div class="ph-mi">${tap('✎ Wijzig naam')}</div>`, '<div class="ph-mi">🎨 Edit Icon</div>', '<div class="ph-mi">⧉ Duplicate</div>'])}`, { left: '<span class="ph-x">✕</span>' })],
-      ['Tik onderaan rechts op <b>▶</b>. Je ziet je widget. Sluit het met <b>✕</b> linksboven: het script is bewaard.',
-        phone('Enautec ⌄', `<div class="ph-code small"><span>55</span> w.backgroundColor = …<br><span>56</span> w.setPadding(12, 14, 12, 14);</div>
-          <div class="ph-toolbar"><span>⚙</span><span>▤</span><span>⇪</span><span>🔍</span>${tap('<span>▶</span>', 'Testen')}</div>`, { left: '<span class="ph-x">✕</span>' })],
-    ]),
-    guideStep(5, 'Het widget op je beginscherm zetten', '<p>Ga naar je beginscherm (veeg omhoog).</p>', [
-      ['Hou je vinger op een <b>lege plek</b> tot de iconen wiebelen. Tik linksboven op het <b>penseel</b>.',
-        phone('', `<div class="ph-editbar">${tap('<span class="ph-pill">🖌</span>', 'Penseel', 'l')}<span class="ph-pill">✓</span></div>
-          <div class="ph-icons">${icon('#e8743b', '✳', 'Claude')}${icon('#fff', '🎄', 'Enautec')}${icon('#1b2a4a', '{ }', 'Scriptable')}${icon('#4a6fb5', '📍', 'OwnTracks')}</div>`)],
-      ['Tik op <b>Voeg widget toe</b>.',
-        phone('', `${menu([`<div class="ph-mi">${tap('⊞ Voeg widget toe')}</div>`, '<div class="ph-mi">✎ Pas aan</div>', '<div class="ph-mi">❀ Wijzig achtergrond</div>', '<div class="ph-mi">▯ Wijzig pagina\'s</div>'])}`)],
-      ['Typ bovenaan in <b>Zoek widgets</b>: <b>Scr</b> en tik op <b>Scriptable</b>.',
-        phone('', `<div class="ph-search">🔍 Scr</div><div class="ph-group">${tap(row('<span class="ph-mini-icon">{ }</span> <b>Scriptable</b>'))}</div>`)],
-      ['Veeg naar links tot je het <b>grote</b> widget ziet (daar past al het materiaal op). Tik op <b>Voeg widget toe</b>.',
-        phone('Scriptable', `<div class="ph-wbig"></div><div class="ph-dots">○ ○ ●</div><div class="ph-fabrow">${tap('<span class="ph-btn">+ Voeg widget toe</span>')}</div>`)],
-    ]),
-    guideStep(6, 'Het script kiezen', '<p>Het nieuwe widget is nog leeg. De iconen wiebelen nog.</p>', [
-      ['Tik op het <b>lege widget</b>. Je ziet "Run Script". Tik op <b>Script</b> en kies <b>Enautec</b>.',
-        phone('', `<div class="ph-runscript"><div><span class="ph-mini-icon">{ }</span> <b>Run Script</b><small>Scriptable</small></div>
-          <div class="ph-group">${tap(row('Script', '<span class="ph-blue">Kies</span>'), 'Kies Enautec')}${row('Parameter', '<small>Parameter</small>')}</div></div>`)],
-      ['Tik naast het venster en daarna rechtsboven op <b>✓</b>. Klaar!',
-        phone('', `<div class="ph-editbar"><span class="ph-pill">🖌</span>${tap('<span class="ph-pill">✓</span>', 'Klaar')}</div>
-          <div class="ph-widget"><b class="r">ENAUTEC</b><b>07:30 Werken Atree</b><span>✓ 50 m kabel 3G2,5</span><span>○ 2 st kabelgoot</span><span class="y">⊕ Toevoegen</span></div>`)],
-    ]),
-    guideStep(7, 'Zo gebruik je het widget',
-      `<p>Tik op een <b>bolletje ○</b> als dat materiaal in de camionette ligt: het wordt een geel vinkje voor iedereen op dat project.</p>
-       <p>Tik op <b>⊕ Toevoegen</b> om iets op de lijst te zetten. Tik op <b>☕</b> om je pauze te starten of te stoppen.</p>
-       <p class="muted small">Scriptable gaat dan even open. Veeg daarna gewoon terug naar je beginscherm.</p>`),
-  ];
-  return `<ol class="ot-guide">${steps.join('')}</ol>`;
-}
 const row = (label, right = '', cls = '') => `<div class="ph-row ${cls}"><span>${label}</span><span class="ph-right">${right}</span></div>`;
 const sw = (on = true) => `<span class="ph-sw ${on ? 'on' : ''}"><i></i></span>`;
 
@@ -350,53 +293,6 @@ export function renderSetup(el, deps) {
     else clearInterval(timer);
   }
 
-  async function drawWidget() {
-    clearInterval(timer);
-    if (!deps.ios) {
-      frame(`<h2>🧩 Snel naar de app</h2>
-        <p>Widgets met je uren bestaan voorlopig enkel op iPhone. Op Android kan je wel snel naar een scherm springen:</p>
-        <ol class="setup-steps"><li>Hou het icoon van <b>Enautec Uren</b> op je beginscherm ingedrukt.</li>
-          <li>Je ziet <b>Vandaag</b>, <b>Materiaal</b>, <b>Planning</b> en <b>ToDo</b>. Sleep er één naar je beginscherm voor een eigen icoon.</li></ol>
-        <div class="row setup-nav"><button class="primary" data-act="next">Klaar</button></div>`);
-      el.querySelector('[data-act=next]').onclick = next;
-      return;
-    }
-    // een bewaard script van een oudere versie: opnieuw aanmaken met dezelfde sleutel (anders kopieer je het oude)
-    const old = st();
-    const oldKey = old.script && /\nconst KEY = ("(?:[^"\\]|\\.)*");/.exec(old.script);
-    if (oldKey && !old.script.includes(`const SCRIPT_VERSION = ${SCRIPT_VERSION};`)) {
-      try { save({ script: widgetScript({ server, key: JSON.parse(oldKey[1]), name: deps.name }) }); } catch { /* laat het oude staan */ }
-    }
-    const s = st();
-    try { await fetchMe(); } catch { /* offline */ }
-    const ok = s.widgetAt && me?.widgetSeen && me.widgetSeen >= s.widgetAt;
-    frame(`<h2>🧩 Widget op je beginscherm${info("Het widget toont je uren van vandaag en het materiaal dat vandaag mee moet. Tik op een bolletje om iets af te vinken als ingeladen, op + Toevoegen om materiaal toe te voegen en op ☕ om je pauze te starten of te stoppen. Scriptable opent dan even; veeg daarna terug naar je beginscherm. Het widget werkt zichzelf bij als er een nieuwe versie is.")}</h2>
-      ${widgetGuideHtml(s.script ? `<button class="primary big" data-act="copy">📋 Kopieer het script</button>${info('Opnieuw kopiëren kan altijd.')}` : '<button class="primary big" data-act="make">Script klaarzetten</button><p class="muted small">Tik eerst hier; daarna verschijnt de knop "Kopieer het script".</p>')}
-      <details><summary>Ik zie "[object Object]" of het widget ziet er anders uit</summary>
-        <p class="muted small">Dan heb je nog een oude versie. Open Scriptable, tik lang op het oude script → <b>Delete</b>, en doe de stappen hierboven opnieuw (Kopieer het script → Plak). Vanaf deze versie werkt het widget zichzelf bij.</p></details>
-      ${ok ? '<div class="notice ok">✔ Het widget werkt.</div>'
-        : s.script ? '<div class="notice wait"><span class="spinner" aria-hidden="true"></span> Wachten tot het widget (of ▶ in Scriptable) de eerste keer je gegevens ophaalt…</div>' : ''}
-      ${s.script ? `<details><summary>Kopiëren lukt niet?</summary><p class="muted small">Selecteer de tekst hieronder (lang tikken → Alles selecteren → Kopieer).</p>
-        <textarea class="script-box" readonly rows="6">${esc(s.script)}</textarea></details>` : ''}
-      <div class="row setup-nav">${ok ? '<button class="primary" data-act="next">Klaar</button>' : s.script ? '<button class="secondary" data-act="recheck">Opnieuw controleren</button>' : ''}</div>`);
-    el.querySelector('[data-act=make]')?.addEventListener('click', async (e) => {
-      e.target.disabled = true;
-      try {
-        const r = await fetch(`${server}/api/me/widget`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceKey: deps.deviceKey() }) });
-        const d = await r.json();
-        if (!r.ok) throw new Error(d.error ?? `Server: fout ${r.status}`);
-        save({ script: widgetScript({ server, key: d.key, name: deps.name }), widgetAt: Date.now() - 5000 });
-      } catch (err) { toast(err.message, 'err'); }
-      drawWidget();
-    });
-    el.querySelector('[data-act=copy]')?.addEventListener('click', async (e) => {
-      try { await copyText(st().script); e.target.textContent = '✔ Gekopieerd'; toast('Script gekopieerd. Plak het nu in Scriptable.', 'ok'); } catch { toast('Kopiëren lukte niet: gebruik "Kopiëren lukt niet?" hieronder.', 'err'); }
-    });
-    el.querySelector('[data-act=recheck]')?.addEventListener('click', drawWidget);
-    el.querySelector('[data-act=next]')?.addEventListener('click', next);
-    if (s.script && !ok) poll(async () => { try { await fetchMe(); } catch { return; } if (me?.widgetSeen && me.widgetSeen >= st().widgetAt) drawWidget(); });
-  }
-
   function drawAuto() {
     clearInterval(timer);
     frame(`<h2>⏰ OwnTracks automatisch openen</h2>
@@ -411,9 +307,9 @@ export function renderSetup(el, deps) {
     if (k === 'push') return drawPush();
     if (k === 'owntracks') return drawOwnTracks();
     if (k === 'auto') return drawAuto();
-    return drawWidget();
+    return drawPush();
   }
-  // terug in de app (na OwnTracks of Scriptable): meteen opnieuw controleren
+  // terug in de app (na OwnTracks): meteen opnieuw controleren
   const onVisible = () => { if (!active()) { document.removeEventListener('visibilitychange', onVisible); return; } if (document.visibilityState === 'visible') draw(); };
   document.addEventListener('visibilitychange', onVisible);
   draw();

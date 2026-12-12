@@ -848,7 +848,7 @@ export class Admin {
       // één toestel = het toestel dat de werknemer koos bij het aanmelden (meerdere browsers of app + browser);
       // oudere aanmeldingen zonder keuze: per soort toestel (iPhone, Windows, …)
       const osOf = (s) => String(s.device ?? 'Onbekend').split(' · ')[0];
-      const browserOf = (s) => (s.type === 'widget' ? '🧩 widget' : String(s.device ?? '').split(' · ')[1] ?? '');
+      const browserOf = (s) => (String(s.device ?? '').split(' · ')[1] ?? '');
       const groups = new Map();
       for (const s of list) {
         const key = `${s.username}|${s.deviceKey ?? `os:${osOf(s)}`}`;
@@ -896,17 +896,20 @@ export class Admin {
         <button class="icon" data-act="prev" aria-label="Vorige dag">‹</button>
         <div><b>${esc(fmtDate(date))}</b><input type="date" id="ovDate" value="${date}"></div>
         <button class="icon" data-act="next" aria-label="Volgende dag">›</button></div></section>
-      <div id="ovOwn"></div>
+      <nav class="ov-who" id="ovWho" aria-label="Dag van"></nav>
+      <div id="ovOwn"></div><div id="ovDay"></div>
       <section class="card fold-card" id="ovTable"><p class="muted">Laden…</p></section>
-      <div id="ovDay"></div><div id="ovBadges"></div>`;
+      <div id="ovBadges"></div>`;
     // naar week of maand van deze dag
     view.querySelectorAll('[data-pv]').forEach((a) => a.onclick = () => { this.planView = a.dataset.pv; this.planDate = this.date; });
-    view.querySelector('[data-act=prev]').onclick = () => { this.date = shiftDate(date, -1); this.openEmp = null; this.overview(view); };
-    view.querySelector('[data-act=next]').onclick = () => { this.date = shiftDate(date, 1); this.openEmp = null; this.overview(view); };
-    view.querySelector('#ovDate').onchange = (e) => { if (isDate(e.target.value)) { this.date = e.target.value; this.openEmp = null; this.overview(view); } };
+    view.querySelector('[data-act=prev]').onclick = () => { this.date = shiftDate(date, -1); this.overview(view); };
+    view.querySelector('[data-act=next]').onclick = () => { this.date = shiftDate(date, 1); this.overview(view); };
+    view.querySelector('#ovDate').onchange = (e) => { if (isDate(e.target.value)) { this.date = e.target.value; this.overview(view); } };
     this.ovView = view;
-    // bovenaan de eigen dag, zoals bij de werknemer; de beheerdelen staan eronder
-    this.ctx.ownDay?.(view.querySelector('#ovOwn'), date);
+    // bovenaan de dag van wie gekozen is ("Dag van"): standaard de eigen dag, zoals bij de werknemer
+    const me = this.ctx.hasOwn?.() ? this.ctx.me?.()?.username ?? null : null;
+    if (!this.openEmp && !me) this.openEmp = emps[0]?.username ?? null;
+    if (!this.openEmp) this.ctx.ownDay?.(view.querySelector('#ovOwn'), date);
     // eerst meteen tonen wat al op dit toestel staat, daarna de nieuwste versies ophalen
     await this.refreshOverview(view, { pull: false });
     await this.refreshOverview(view, { pull: true });
@@ -970,15 +973,30 @@ export class Admin {
         <td>${ok ? st.material.length || '' : ''}</td>
         <td>${(() => { const ch = ok ? manualChanges(st, rulesFrom(st.master)) : null; return ch == null ? '' : ch.length ? `<span class="pill warn">${ch.length}</span>` : '<span class="muted">nee</span>'; })()}</td></tr>`;
       }).join('')}
-      </tbody></table></div>`, { extra: `${nOk}/${rows.length} bevestigd` });
+      </tbody></table></div>`, { open: true, extra: `${nOk}/${rows.length} bevestigd` });
     const showDay = (u, scroll) => {
       const box = view.querySelector('#ovDay');
       box.innerHTML = `<h2 class="section-title">${esc(alive(m.employees).find((x) => x.username === u)?.name ?? u)} · ${esc(fmtDate(date))}</h2><div></div>`;
       renderDay(box.lastElementChild, { ctx: this.ctx, username: u, date, raw: raws[u], asAdmin: true });
-      if (scroll) box.scrollIntoView({ behavior: 'smooth' });
+      if (scroll) view.querySelector('#ovWho').scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
-    view.querySelectorAll('[data-emp]').forEach((tr) => tr.onclick = () => { this.openEmp = tr.dataset.emp; showDay(tr.dataset.emp, true); });
-    // Was er een werknemer open? Die dag ook bijwerken (de scrollpositie blijft behouden)
+    // "Dag van": Ik (eigen dag, zoals de werknemer) of een werknemer, met een bolletje voor de stand
+    const me = this.ctx.hasOwn?.() ? this.ctx.me?.()?.username ?? null : null;
+    const dot = (st) => (st.status === 'bevestigd' ? 'ok' : st.status === 'nietgewerkt' ? 'off' : 'warn');
+    const who = view.querySelector('#ovWho');
+    who.innerHTML = `<span class="muted small">Dag van</span>${me ? `<button type="button" class="ov-chip ${!this.openEmp ? 'on' : ''}" data-who="">Ik</button>` : ''}
+      ${rows.filter(({ e }) => e.username !== me).map(({ e, st }) => `<button type="button" class="ov-chip ${this.openEmp === e.username ? 'on' : ''}" data-who="${esc(e.username)}"><i class="ov-dot ${dot(st)}" aria-hidden="true"></i>${esc(e.name.split(' ')[0])}</button>`).join('')}`;
+    const pick = (u, scroll) => {
+      this.openEmp = u || null;
+      who.querySelectorAll('[data-who]').forEach((b) => b.classList.toggle('on', (b.dataset.who || null) === this.openEmp));
+      const own = view.querySelector('#ovOwn');
+      if (!this.openEmp) { view.querySelector('#ovDay').innerHTML = ''; this.ctx.ownDay?.(own, date); return; }
+      own.innerHTML = '';
+      showDay(this.openEmp, scroll);
+    };
+    who.querySelectorAll('[data-who]').forEach((b) => b.onclick = () => pick(b.dataset.who, false));
+    view.querySelectorAll('[data-emp]').forEach((tr) => tr.onclick = () => pick(tr.dataset.emp === me ? '' : tr.dataset.emp, true));
+    // Was er een werknemer gekozen? Die dag ook bijwerken (de scrollpositie blijft behouden)
     if (this.openEmp) showDay(this.openEmp, false);
 
     if (this.hasServer()) {
@@ -999,7 +1017,7 @@ export class Admin {
    * Bv. ma–vr Tomas en Gaston, daarna di–do ook Philippe.
    */
   async planning(view, { employee = false } = {}) {
-    const m = this.ctx.master();
+    let m = this.ctx.master();
     // wie wijzigt (bewaard bij elk blokje dat ingepland of gewijzigd wordt)
     const me = this.ctx.me?.()?.username ?? 'beheer';
     const emps = alive(m.employees).filter((e) => e.active !== false).sort(byName);
@@ -1034,7 +1052,7 @@ export class Admin {
           <label class="q-field"><span>Uur (mag leeg)</span><input name="time" type="time" step="900" style="max-width:9em"></label>
           ${personPickHtml({ name: 'who', label: 'Werknemers', empty: 'Kies werknemers', people: emps.map((e) => ({ value: e.username, label: e.name })) })}
           <label class="q-field"><span>Opmerking (mag leeg)</span><input name="note" placeholder="bv. sleutel bij buren"></label>
-          <fieldset class="plan-need"><legend>Materiaal nodig (mag leeg)${info("Staat 's ochtends in het widget en in de planning van wie op dit project staat. Hoort bij het project: staat bij elke geplande dag van dat project.")}</legend>
+          <fieldset class="plan-need"><legend>Materiaal nodig (mag leeg)${info("Staat in de planning en op het dagscherm van wie op dit project staat. Hoort bij het project: staat bij elke geplande dag van dat project.")}</legend>
             <div class="need-lines" id="plNeed"></div>
             ${matAddHtml('need-add')}</fieldset>
           <div class="row"><button class="primary">Inplannen</button><button type="button" class="secondary danger-text" data-act="unplan">Uitplannen</button></div>
@@ -1138,6 +1156,7 @@ export class Admin {
       const mkNew = async () => {
         sel.value = projectId;
         const p = await newProjectDialog(this.ctx, {});
+        m = this.ctx.master();
         if (!p) return;
         sel.querySelector('option[value="__new"]').insertAdjacentHTML('beforebegin', `<option value="${esc(p.id)}">${esc(projectLabel(p, this.ctx.master()))}</option>`);
         sel.value = p.id;
@@ -1329,6 +1348,7 @@ export class Admin {
     const newProject = async () => {
       projSel.value = '';
       const p = await newProjectDialog(this.ctx, {});
+      m = this.ctx.master();
       if (!p) return;
       projSel.querySelector('option[value="__new"]').insertAdjacentHTML('beforebegin', `<option value="${esc(p.id)}">${esc(projectLabel(p, this.ctx.master()))}</option>`);
       projSel.value = p.id;

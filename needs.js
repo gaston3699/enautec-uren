@@ -1,4 +1,4 @@
-// "Mee te nemen" materiaal: gedeeld door de app en de server (widget).
+// "Mee te nemen" materiaal: gedeeld door de app en de server (melding "Morgen: …").
 
 /** "2 st kabelgoot" → { qty: 2, unit: 'st', description: 'kabelgoot' } (aantal en eenheid mogen ontbreken) */
 export function parseNeedLine(text) {

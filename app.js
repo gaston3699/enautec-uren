@@ -5,7 +5,7 @@ import { OneDrive, TestDrive } from './drive.js';
 import { GoogleDrive } from './gdrive.js';
 import { ServerDrive, TestOfficeDrive } from './msdrive.js';
 import { Store, PATHS, EMPTY_MASTER } from './store.js';
-import { renderDay, emptyReg, rulesFrom, wireNeeds } from './day.js';
+import { renderDay, emptyReg, rulesFrom } from './day.js';
 import { Admin } from './admin.js';
 import { summarize } from './engine.js';
 import { today, shiftDate, fmtDate, isDate, fmtHours } from './time.js';
@@ -80,15 +80,6 @@ const applyTheme = () => {
 function setPref(k, v) { lsSet(PREFS, { ...prefs(), [k]: v }); if (k === 'theme') applyTheme(); }
 applyTheme();
 
-// typen op een gsm: de onderste balk verbergen (het toetsenbord duwt hem anders midden op het scherm)
-document.addEventListener('focusin', (e) => {
-  if (e.target.matches?.('input:not([type=checkbox]):not([type=radio]), textarea, select')) document.body.classList.add('typing');
-});
-document.addEventListener('focusout', () => setTimeout(() => {
-  const a = document.activeElement;
-  if (!a?.matches?.('input:not([type=checkbox]):not([type=radio]), textarea, select')) document.body.classList.remove('typing');
-}, 50));
-
 // ---------- Opslag ----------
 const device = () => lsGet(DEVICE);
 const serverUrl = () => (localStorage.getItem(SERVER) || (TEST ? location.origin : SERVER_URL) || '').replace(/\/+$/, '');
@@ -155,6 +146,13 @@ function showStatus(s, err) {
   $status.title = err || '';
 }
 const store = new Store(driveA, showStatus);
+// opslag op het toestel vol: duidelijk melden (hoogstens om de 20 s)
+let fullShown = 0;
+store.onFull = () => {
+  if (Date.now() - fullShown < 20000) return;
+  fullShown = Date.now();
+  toast('De opslag op dit toestel is vol: je laatste wijziging is NIET bewaard. Synchroniseer en probeer opnieuw.', 'err');
+};
 
 async function serverAdmin(path, opts = {}) {
   const ah = adminHeaders();
@@ -203,26 +201,6 @@ const ctx = {
     const s = device()?.session;
     if (s) postJson('/api/me/pause', { minutes: min }, s).catch((e) => toast(e.message, 'err'));
   },
-  /** Dag als "niet gewerkt" (of terug open) doorgeven: dan stuurt de server die dag geen vragen meer */
-  /** Materiaal uit de planning: wat is al ingeladen (gedeeld per project), en afvinken */
-  checks: async (date) => {
-    const s = device()?.session;
-    if (!s || !serverUrl()) return null;
-    const r = await fetch(`${serverUrl()}/api/checks?date=${date}`, { headers: { Authorization: `Bearer ${s}` } });
-    return r.ok ? r.json() : null;
-  },
-  /** Via het widget toegevoegd materiaal (de app neemt het op in de planning) */
-  needAdds: async (date) => {
-    const s = device()?.session;
-    if (!s || !serverUrl()) return null;
-    const r = await fetch(`${serverUrl()}/api/needs/added?date=${date}`, { headers: { Authorization: `Bearer ${s}` } });
-    return r.ok ? r.json() : null;
-  },
-  setCheck: (body) => {
-    const s = device()?.session;
-    if (!s) return Promise.reject(new Error('Niet aangemeld.'));
-    return postJson('/api/checks', body, s);
-  },
   /** Badgen met de gsm (vergeten te badgen in het atelier); daarna de dag opnieuw ophalen */
   badge: async () => {
     const s = device()?.session;
@@ -232,6 +210,7 @@ const ctx = {
     route();
     return r;
   },
+  /** Dag als "niet gewerkt" (of terug open) doorgeven: dan stuurt de server die dag geen vragen meer */
   notWorked: (date, on) => {
     const s = device()?.session;
     if (s) postJson('/api/questions/day', { date, notWorked: !!on }, s).catch(() => {});
@@ -304,8 +283,8 @@ const ctx = {
     }
     const dev = device();
     const headers = dev?.session ? { Authorization: `Bearer ${dev.session}` } : adminHeaders();
-    if (!serverUrl() || !headers) return [];
-    const res = await fetch(`${serverUrl()}/api/catalog?q=${encodeURIComponent(q)}`, { headers });
+    if (!serverUrl() || !headers || !navigator.onLine) return [];
+    const res = await fetchT(`${serverUrl()}/api/catalog?q=${encodeURIComponent(q)}`, { headers }, 5000);
     if (!res.ok) return [];
     return (await res.json()).items ?? [];
   },
@@ -340,6 +319,17 @@ const admin = new Admin(ctx);
 
 // ---------- Ruwe gegevens van de server ----------
 const rawCache = new Map();
+/** fetch met een tijdslimiet: bij een trage verbinding niet blijven wachten (dan een fout, zoals offline) */
+function fetchT(url, opts = {}, ms = 10000) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  return fetch(url, { ...opts, signal: ac.signal }).finally(() => clearTimeout(t));
+}
+
+/** Laatst opgehaalde gegevens van de server (badges, locaties) bewaren: zonder internet toch je dag zien */
+const RAW_LAST = 'enautec.rawLast';
+const storedRaw = (date) => { const r = lsGet(RAW_LAST); return r?.date === date && r.raw ? r : null; };
+
 async function fetchRaw(date) {
   const dev = device();
   const url = ctx.serverUrl();
@@ -348,13 +338,22 @@ async function fetchRaw(date) {
   if (hit && Date.now() - hit.at < 60000) return hit.value;
   let value;
   try {
-    const res = await fetch(`${url}/api/raw?date=${date}`, { headers: { Authorization: `Bearer ${dev.session}` } });
+    if (!navigator.onLine) throw new Error('offline');
+    const res = await fetchT(`${url}/api/raw?date=${date}`, { headers: { Authorization: `Bearer ${dev.session}` } });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) value = { raw: null, error: 'De koppeling met de server is niet meer geldig. Vraag een nieuwe koppellink.' };
     else if (!res.ok) value = { raw: null, error: data.error ?? `Server: fout ${res.status}` };
-    else value = { raw: data, error: '' };
+    else {
+      value = { raw: data, error: '' };
+      if (date === today()) lsSet(RAW_LAST, { date, at: Date.now(), raw: data });
+    }
   } catch {
-    value = { raw: null, error: 'Server niet bereikbaar. Je kan je regels ook zelf ingeven.' };
+    // geen (goede) verbinding: de laatst opgehaalde gegevens van die dag, als die er zijn
+    const old = storedRaw(date);
+    value = old ? { raw: old.raw, error: `Geen verbinding: gegevens van ${fmtClock(old.at)}. Wat je ingeeft wordt bewaard en later doorgestuurd.` }
+      : { raw: null, error: 'Geen verbinding met de server. Je kan je regels ook zelf ingeven; ze worden later doorgestuurd.' };
+    rawCache.set(date, { at: Date.now() - 45000, value }); // na 15 s opnieuw proberen
+    return value;
   }
   rawCache.set(date, { at: Date.now(), value });
   return value;
@@ -418,7 +417,12 @@ store.onChange((path, source) => {
     // In het dagoverzicht van het beheer: enkel de tabel bijwerken, niet het hele scherm
     const view = location.hash.slice(1).split('/')[0];
     if (view === 'beheer' && admin.remoteChanged()) return;
+    // Dagscherm: enkel de dag zelf bijwerken (geen "Laden…" tussendoor, het scherm springt niet)
+    if (view === 'dag' && refreshDayInPlace()) return;
+    // andere schermen: opnieuw tekenen, maar op dezelfde plek blijven
+    const y = window.scrollY;
     route();
+    keepScroll(y);
   }, 300);
 });
 
@@ -608,7 +612,7 @@ function viewSetup() {
   });
 }
 
-/** Stappen (opnieuw) starten vanuit Meer, bv. om het widget in te stellen; terug = naar die pagina in Meer */
+/** Stappen (opnieuw) starten vanuit Meer, bv. OwnTracks automatisch openen; terug = naar die pagina in Meer */
 function startSetup(step, only = false, from = null) {
   lsSet(SETUP, { ...(lsGet(SETUP) ?? {}), username: device().username, done: false, step, optional: true, only: only ? step : null, from: from ?? (location.hash.startsWith('#meer') ? location.hash : '#meer') });
   route();
@@ -969,6 +973,7 @@ async function viewDay(date, focus = null) {
         ${date > today() ? '<div class="day-head-info muted">Planning: wat mee moet</div>' : '<div class="day-head-info muted"><span id="rawInfo"></span> · <button class="link" data-act="refresh">↻ Vernieuwen</button></div>'}</div>
       ${date < shiftDate(today(), 60) ? `<a class="icon" href="#dag/${shiftDate(date, 1)}" aria-label="Volgende dag">›</a>` : '<span class="icon" aria-hidden="true" style="visibility:hidden"></span>'}
     </div>${emp ? '' : '<p class="muted">Je naam staat niet (meer) in de lijst met werknemers.</p>'}</section>
+    <div class="notice warn offline-note" ${navigator.onLine ? 'hidden' : ''}>📴 Geen internet: wat je ingeeft wordt op je gsm bewaard en later doorgestuurd.</div>
     <div id="openQuestions"></div>
     ${isMobile() && lsGet(SETUP)?.otPending && lsGet(SETUP)?.username === dev.username ? '<a class="q-banner" href="#" data-act="otsetup">📍 <span><b>OwnTracks</b> is nog niet ingesteld: je uren worden nog niet zelf voorgesteld. Tik om het af te werken.</span></a>' : ''}
     ${isMobile() && pushSupport().ok && Notification.permission === 'default' && date === today() ? '<a class="q-banner soft" href="#meer">🔔 <span>Zet de <b>meldingen</b> aan: dan vraagt de app zelf bij wie je bent.</span></a>' : ''}
@@ -978,20 +983,55 @@ async function viewDay(date, focus = null) {
   $main.querySelector('#dayPick').onchange = (e) => { if (isDate(e.target.value)) location.hash = `#dag/${e.target.value}`; };
   $main.querySelector('[data-act=refresh]')?.addEventListener('click', () => { rawCache.delete(date); viewDay(date); });
   if (date > today()) { renderDay($main.querySelector('#dayBody'), { ctx, username: dev.username, date, raw: null }); return; }
-  // uren van die maand (enkel als ze nog niet op het toestel staan) en de gegevens van de server tegelijk
+  // uren van die maand (enkel als ze nog niet op het toestel staan) en de gegevens van de server tegelijk.
+  // Trage of geen verbinding: niet blijven wachten. Meteen tekenen met wat er al is, bijwerken zodra het binnen is.
   const regPath = PATHS.reg(date.slice(0, 7), dev.username);
-  const [{ raw, error }] = await Promise.all([fetchRaw(date), store.has(regPath) ? null : store.sync([regPath])]);
+  const here = location.hash;
+  const fresh = Promise.all([fetchRaw(date), store.has(regPath) ? null : store.sync([regPath])]).then(([v]) => v);
+  const known = rawCache.get(date)?.value ?? (storedRaw(date) ? { raw: storedRaw(date).raw, error: '' } : null);
+  const first = await Promise.race([fresh, new Promise((r) => setTimeout(() => r(null), known ? 300 : 3000))]);
   const body = $main.querySelector('#dayBody');
-  if (!body) return;
-  renderDay(body, { ctx, username: dev.username, date, raw, rawError: error });
-  showRawInfo(raw);
-  watchDay(date, raw);
+  if (!body || location.hash !== here) return;
+  const draw = ({ raw, error }) => {
+    renderDay(body, { ctx, username: dev.username, date, raw, rawError: error });
+    showRawInfo(raw);
+    watchDay(date, raw);
+  };
+  draw(first ?? known ?? { raw: null, error: 'Trage verbinding: het voorstel van de app wordt nog opgehaald…' });
+  if (!first) {
+    fresh.then((v) => {
+      const a = document.activeElement;
+      if (!body.isConnected || location.hash !== here || (a && body.contains(a) && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName))) return;
+      draw(v);
+    });
+  }
   // via de melding "Welk materiaal gebruikt?": meteen naar het materiaal
   if (focus === 'materiaal') {
     const sec = body.querySelector('.mat-card');
     sec?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     sec?.classList.add('flash');
   }
+}
+
+/**
+ * Nieuwe gegevens binnengekomen terwijl het dagscherm open is: de dag in de plaats opnieuw tekenen,
+ * met de al opgehaalde gegevens van de server, en op dezelfde plek blijven. false = niet mogelijk.
+ */
+function refreshDayInPlace() {
+  const body = $main.querySelector('#dayBody');
+  const dev = device();
+  if (!body || !dev) return false;
+  const date = currentDate();
+  // nog aan het laden: dat tekent straks zelf met de nieuwste gegevens
+  const viaServer = !!(dev.session && ctx.serverUrl());
+  if (date <= today() && viaServer && !rawCache.has(date)) return true;
+  // bevestigde dag die je aan het aanpassen bent: niet storen
+  if (body.querySelector('[data-act=cancel-edit]')) return true;
+  const v = date > today() || !viaServer ? { raw: null, error: '' } : rawCache.get(date).value;
+  const y = window.scrollY;
+  renderDay(body, { ctx, username: dev.username, date, raw: v.raw, rawError: v.error });
+  window.scrollTo(0, y);
+  return true;
 }
 
 /** Toon wanneer de automatische gegevens laatst opgehaald zijn en wat de laatste badge was */
@@ -1009,8 +1049,6 @@ let dayTimer = null;
 function watchDay(date, raw) {
   clearInterval(dayTimer);
   if (date !== today() || !raw) return;
-  const key = (r) => `${r?.points?.length ?? 0}|${r?.badges?.length ?? 0}|${r?.badges?.at(-1)?.ts ?? 0}`;
-  let seen = key(raw);
   dayTimer = setInterval(async () => {
     if (location.hash.slice(1).split('/')[0] !== 'dag' || currentDate() !== date) { clearInterval(dayTimer); return; }
     if (document.visibilityState !== 'visible') return;
@@ -1022,7 +1060,6 @@ function watchDay(date, raw) {
     const body = $main.querySelector('#dayBody');
     if (!body) return;
     // ook zonder nieuwe badges opnieuw tekenen: een open atelierblok groeit mee met de tijd
-    seen = key(fresh);
     renderDay(body, { ctx, username: device().username, date, raw: fresh, rawError: error });
     showRawInfo(fresh);
   }, 60000);
@@ -1218,7 +1255,7 @@ function sessionsHtml(list, { showUser = false } = {}) {
   if (!list.length) return '<p class="muted">Geen aangemelde toestellen.</p>';
   return `<div class="table-wrap"><table><thead><tr>${showUser ? '<th>Werknemer</th>' : ''}<th>Toestel</th><th>Aangemeld sinds</th><th>Laatst actief</th><th></th></tr></thead><tbody>
     ${list.map((s) => `<tr>${showUser ? `<td>${esc(s.name ?? s.username)}</td>` : ''}
-      <td>${s.type === 'widget' ? '🧩 <b>Widget</b> ·' : s.type === 'mobiel' ? '📱' : '💻'} ${s.deviceName ? `<b>${esc(s.deviceName)}</b> <span class="muted small">${esc(s.device ?? '')}</span>` : esc(s.device ?? 'Onbekend')}${s.current ? ' <span class="pill ok">dit toestel</span>' : ''}</td>
+      <td>${s.type === 'mobiel' ? '📱' : '💻'} ${s.deviceName ? `<b>${esc(s.deviceName)}</b> <span class="muted small">${esc(s.device ?? '')}</span>` : esc(s.device ?? 'Onbekend')}${s.current ? ' <span class="pill ok">dit toestel</span>' : ''}</td>
       <td>${fmt(s.createdAt)}</td><td>${fmt(s.lastSeen)}</td>
       <td>${s.current ? '' : `<button class="link danger" data-revoke="${s.id}">Afmelden</button>`}</td></tr>`).join('')}
   </tbody></table></div>`;
@@ -1258,7 +1295,7 @@ function moreRootHtml(base) {
     ])}
     ${iosGroup([
       mobile && ot && server ? iosRow({ icon: '📍', color: '#34c759', label: 'OwnTracks', sub: 'Automatische registratie', href: `${base}/owntracks` }) : '',
-      mobile && isStandalone() ? iosRow({ icon: '🧩', color: '#007aff', label: 'Widget en snelkoppelingen', href: `${base}/widget` }) : '',
+      mobile && isStandalone() ? iosRow({ icon: '⚡', color: '#007aff', label: 'Snelkoppelingen en instelstappen', href: `${base}/snel` }) : '',
       mobile && !isStandalone() ? iosRow({ icon: '📲', color: '#007aff', label: 'App op je beginscherm', href: `${base}/beginscherm` }) : '',
     ], { footer: mobile ? '' : 'Je gebruikt een computer. De automatische registratie (OwnTracks) stel je enkel in op je gsm.' })}
     ${iosGroup([
@@ -1285,7 +1322,7 @@ async function viewMore(sub = '', { admin: inAdmin = false } = {}) {
   const { dev, me, acc, server, ot, mobile, name, navName } = moreInfo();
   const base = inAdmin ? '#beheer/mijn' : '#meer';
   // Zoals Instellingen op de iPhone: hoofdlijst met gegroepeerde rijen, tik = subpagina met terugknop
-  const back = () => iosPageHead(esc({ account: name, pauze: 'Standaardpauze', weergave: 'Weergave', meldingen: 'Meldingen', navigatie: 'Navigatie', owntracks: 'OwnTracks', widget: 'Widget en snelkoppelingen', beginscherm: 'App op je beginscherm', opslag: 'Opslag' }[sub] ?? ''), inAdmin ? '#beheer/instellingen' : '#meer', 'Instellingen');
+  const back = () => iosPageHead(esc({ account: name, pauze: 'Standaardpauze', weergave: 'Weergave', meldingen: 'Meldingen', navigatie: 'Navigatie', owntracks: 'OwnTracks', snel: 'Snelkoppelingen en instelstappen', beginscherm: 'App op je beginscherm', opslag: 'Opslag' }[sub] ?? ''), inAdmin ? '#beheer/instellingen' : '#meer', 'Instellingen');
   const pages = {
     account: () => `${back()}
       ${iosGroup([iosRow({ label: 'Gebruikersnaam', value: esc(dev.username) }), me.isAdmin ? iosRow({ label: 'Rol', value: 'Beheerder' }) : ''])}
@@ -1317,11 +1354,10 @@ async function viewMore(sub = '', { admin: inAdmin = false } = {}) {
     owntracks: () => `${back()}${mobile && ot && server ? `<section class="card">${owntracksGuideHtml({ ios: isIOS(), link: owntracksLink(ot), ot, server })}</section>`
       : '<p class="ios-foot">De automatische registratie (OwnTracks) stel je enkel in op je gsm.</p>'}
       <p class="ios-foot">OwnTracks stuurt je locatie door zodat de app je uren voorstelt. Je locatie wordt enkel daarvoor gebruikt en na enkele weken gewist.</p>`,
-    widget: () => `${back()}
-      ${iosGroup([isIOS() ? iosRow({ icon: '🧩', color: '#5856d6', label: 'Widget instellen', act: 'widget' }) : '',
-        isIOS() ? iosRow({ icon: '⏰', color: '#ff9500', label: 'OwnTracks automatisch openen', act: 'autoot' }) : '',
+    snel: () => `${back()}
+      ${iosGroup([isIOS() ? iosRow({ icon: '⏰', color: '#ff9500', label: 'OwnTracks automatisch openen', act: 'autoot' }) : '',
         iosRow({ icon: '↺', color: '#8e8e93', label: 'Instelstappen opnieuw doorlopen', act: 'setup' })],
-        { footer: isIOS() ? 'Zet je uren van vandaag als widget op je beginscherm (met de gratis app Scriptable).' : 'Hou het icoon van Enautec Uren ingedrukt voor snelkoppelingen naar Vandaag, Materiaal, Planning en ToDo.' })}`,
+        { footer: isIOS() ? '' : 'Hou het icoon van Enautec Uren ingedrukt voor snelkoppelingen naar Vandaag, Materiaal, Planning en ToDo.' })}`,
     beginscherm: () => `${back()}<section class="card">${isIOS() ? '<p>Tik in Safari onderaan op <b>Deel</b> (vierkantje met pijl) → <b>Zet op beginscherm</b>. Open de app daarna via het icoon en meld je daar één keer aan.</p>'
       : '<p>Menu (⋮) → <b>Toevoegen aan startscherm</b> of <b>App installeren</b>. Open de app daarna via het icoon.</p>'}</section>`,
     opslag: () => `${back()}
@@ -1342,7 +1378,6 @@ async function viewMore(sub = '', { admin: inAdmin = false } = {}) {
     setPref(inp.dataset.pref, inp.type === 'checkbox' ? inp.checked : inp.value || null);
     toast('Bewaard', 'ok');
   });
-  $main.querySelector('[data-act=widget]')?.addEventListener('click', () => startSetup('widget', true));
   $main.querySelector('[data-act=autoot]')?.addEventListener('click', () => startSetup('auto', true));
   $main.querySelector('[data-act=setup]')?.addEventListener('click', () => startSetup('push'));
   $main.querySelectorAll('[data-pause-pick]').forEach((b) => b.onclick = () => { ctx.setPauseMin(Number(b.dataset.pausePick)); toast('Bewaard', 'ok'); viewMore(sub, { admin: inAdmin }); });
@@ -1519,7 +1554,8 @@ async function refreshMe() {
 // ---------- Opstarten ----------
 async function start() {
   // Altijd eerst de werknemersweergave tonen (behalve bij terugkeer van Google of een koppellink)
-  if (device() && !/^#(google|koppel)=/.test(location.hash) && !/^#(dag|planning|overzicht|todo|meer)/.test(location.hash)) {
+  // (een melding opent de app op #vraag/…, #dag/<datum> of #owntracks: die plek behouden)
+  if (device() && !/^#(google|koppel)=/.test(location.hash) && !/^#(dag|agenda|planning|overzicht|todo|meer|vraag|owntracks)/.test(location.hash)) {
     history.replaceState(null, '', `${location.pathname}${location.search}#dag`);
   }
   let r = null;
@@ -1572,10 +1608,8 @@ async function start() {
     } catch (e) { viewWelcome(e.message); return; }
   }
 
-  {
-    const [v = '', , extra] = location.hash.slice(1).split('/');
-    if (['', 'dag', 'agenda', 'planning', 'overzicht'].includes(v) && !(v === 'dag' && extra)) history.replaceState(null, '', `${location.pathname}${location.search}#dag`);
-  }
+  // zonder adres: naar vandaag (een gekozen dag of agenda, bv. vanuit een melding, blijft staan)
+  if (!location.hash.slice(1).split('/')[0]) history.replaceState(null, '', `${location.pathname}${location.search}#dag`);
   window.addEventListener('hashchange', route);
   const lastScroll = lsGet(SCROLL);
   // Staan de gegevens al op dit toestel: meteen tonen en op de achtergrond bijwerken
@@ -1603,6 +1637,10 @@ async function start() {
     if (location.hash.slice(1).split('/')[0] === 'dag' || location.hash === '' || location.hash === '#') { const y = window.scrollY; route(); keepScroll(y); }
   });
   window.addEventListener('online', syncNow);
+  // melding "Geen internet" op het dagscherm mee laten verspringen
+  const netNote = () => document.querySelectorAll('.offline-note').forEach((n) => { n.hidden = navigator.onLine; });
+  window.addEventListener('online', netNote);
+  window.addEventListener('offline', netNote);
   $status.onclick = () => {
     if (store.status === 'login' && !GOOGLE) auth.login('A');
     else if (store.status === 'login') toast(store.lastError || 'Google Drive is niet gekoppeld. Vraag het aan de beheerder.', 'err');

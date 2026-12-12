@@ -92,6 +92,15 @@ export function copyPlanned(pl, ids, to, newId) {
   return { n, dates: [...dates].sort() };
 }
 
+/**
+ * Eén regel van wat een project nodig heeft aanpassen (fn geeft de nieuwe regel) of weghalen (fn geeft null).
+ * Het vinkje "ingeladen" staat zo bij de regel zelf: overal hetzelfde (Dag, Agenda, Projecten) en ook zonder internet.
+ */
+export function updateNeedLine(pl, projectId, key, fn, today) {
+  const lines = projectNeedLines(pl, projectId, { from: today }).map((l) => (needKey(l.description) === key ? fn(l) : l)).filter(Boolean);
+  setProjectNeed(pl, projectId, lines);
+}
+
 /** Regels toevoegen aan wat het project al nodig heeft (zonder dubbels) */
 export function addProjectNeed(pl, projectId, add, today) {
   const cur = projectNeedLines(pl, projectId, { from: today });
@@ -99,15 +108,19 @@ export function addProjectNeed(pl, projectId, add, today) {
   setProjectNeed(pl, projectId, [...cur, ...add.filter((l) => l.description && !keys.has(needKey(l.description)))]);
 }
 export const needLine = (l) => [l.qty != null && l.qty !== '' ? String(l.qty).replace('.', ',') : '', l.unit, l.description].filter(Boolean).join(' ');
-/** Sleutel van een materiaalregel om af te vinken (zelfde op de server: worker/src/widget.js) */
+/** Sleutel van een materiaalregel om af te vinken (zelfde op de server: worker/src/plan.js) */
 export const needKey = (description) => String(description ?? '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 120);
-/** checkable: met vakjes om af te vinken als ingeladen (de stand komt van de server) */
-export function needHtml(need, { checkable = false } = {}) {
+/**
+ * checkable: met vakjes om af te vinken als ingeladen (stand bij de regel zelf) en opzij vegen = wissen.
+ * who(username) = naam van wie afvinkte (voor de initialen).
+ */
+export function needHtml(need, { checkable = false, who = (u) => u } = {}) {
   const lines = (need?.lines ?? []).filter((l) => l.description);
   if (!lines.length) return '';
   return `<div class="cal-need"><b>🧰 Mee te nemen</b>${checkable
-    ? `<div class="need-checks">${lines.map((l) => `<label class="need-check"><input type="checkbox" data-ck="${esc(need.projectId)}" data-key="${esc(needKey(l.description))}" data-t="${esc(needLine(l))}">
-        <span>${esc(needLine(l))}</span><small class="muted"></small></label>`).join('')}</div>`
+    ? `<div class="need-checks">${lines.map((l) => `<div class="mat-swipe can-swipe need-swipe" data-need-of="${esc(need.projectId)}" data-need-key="${esc(needKey(l.description))}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
+        <label class="need-check swipe-row ${l.done ? 'done' : ''}"><input type="checkbox" data-ck="${esc(need.projectId)}" data-key="${esc(needKey(l.description))}" ${l.done ? 'checked' : ''}>
+        <span>${esc(needLine(l))}</span><small class="muted" ${l.done && l.done_by ? `title="Afgevinkt door ${esc(who(l.done_by))}"` : ''}>${l.done ? `✔ ${esc(initials(who(l.done_by ?? '')))}` : ''}</small></label></div>`).join('')}</div>`
     : `<ul>${lines.map((l) => `<li>${esc(needLine(l))}</li>`).join('')}</ul>`}</div>`;
 }
 

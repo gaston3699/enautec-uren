@@ -7,7 +7,7 @@ import { confirmDialog } from './update.js';
 import { workTypeOptions, workTypeName, newProjectDialog, defaultWorkType, workTypesOf, LOAD_WORK_TYPE, SHORT_ATELIER_MIN, needsProject, workTypeNoProject } from './projects.js';
 import { parseTime, weekStart, expectedMinutes, monthDays, holidayName } from './periods.js';
 import { trackHtml, legendHtml, counterHtml, hourRange, gapsOf, dayTotals, savedDays, CAT } from './report.js';
-import { needOf, needHtml, hue, LEAVE, routeUrl, addProjectNeed } from './calendar.js';
+import { needOf, needHtml, hue, LEAVE, routeUrl, addProjectNeed, updateNeedLine, projectNeedLines } from './calendar.js';
 import { parseNeedLine, needKey } from './needs.js';
 import { todoSectionHtml, wireProjectPanel, deleteUsed } from './projecten.js';
 import { vanSectionHtml, wireVans, removeVanItem } from './van.js';
@@ -73,16 +73,47 @@ export function suggestStop(auto, rowStart, now = null) {
 }
 
 /**
+ * Voorstel voor het einduur van de dag (op het kwartier):
+ *  - uitgebadged in het atelier (en daarna niet meer gewerkt): het uur van uitbadgen, met "Uur thuis" als keuze;
+ *  - niet uitgebadged, wel naar huis gereden: het uur dat je thuiskwam (locatie), tenzij je laatste plek
+ *    het atelier was: dan het laatste moment in het atelier (met "Uur thuis" als keuze);
+ *  - anders het gewone voorstel (suggestStop).
+ * Geeft { value, note, home } (home = uur thuis, of null).
+ */
+export function stopProposal(auto, rowStart, { now = null, badges = [] } = {}) {
+  const s = [...(auto ?? [])].sort((a, b) => a.start - b.start);
+  const work = s.filter((x) => WORKLIKE.has(x.kind) && x.end > rowStart);
+  const lastWork = work.at(-1);
+  // naar huis: de laatste rit (woon-werk) na het werk, zonder werk erna
+  const homeTrip = s.filter((x) => x.kind === 'woon-werk' && x.start >= rowStart + MIN && (!lastWork || x.start >= lastWork.end - MIN)).at(-1);
+  const home = homeTrip ? quarter(homeTrip.end) : null;
+  // uitgebadged: de laatste badge sluit het laatste werkblok (in het atelier) af
+  const lastBadge = [...badges].map((b) => b.ts ?? b).filter((t) => Number.isFinite(t)).sort((a, b) => a - b).at(-1);
+  const out = lastWork && lastWork.kind === 'atelier' && lastWork.source === 'badge' && !lastWork.openBadge
+    && lastBadge != null && lastBadge > rowStart && Math.abs(lastWork.end - lastBadge) <= MIN ? lastBadge : null;
+  if (out != null) return { value: quarter(out), note: `Uitgebadged in het atelier om ${localTime(quarter(out))}.`, home };
+  if (homeTrip) {
+    if (lastWork?.kind === 'atelier') return { value: quarter(lastWork.end), note: `Laatste moment in het atelier: ${localTime(quarter(lastWork.end))}.`, home };
+    return { value: home, note: `Thuisgekomen om ${localTime(home)} (volgens je locatie).`, home: null };
+  }
+  const v = suggestStop(auto, rowStart, now);
+  return { value: v, note: '', home: null };
+}
+
+/**
  * Pop-up "Stopuur": het voorgestelde uur staat ingevuld en is meteen aan te passen.
+ * note = uitleg bij het voorstel; home = uur thuis ("HH:MM"): knop om dat uur in te vullen.
  * Geeft het gekozen uur ("HH:MM") of null (nog bezig / gesloten).
  */
-export function stopDialog({ title = 'Stopuur', text = '', value = '', busy = true } = {}) {
+export function stopDialog({ title = 'Stopuur', text = '', value = '', busy = true, note = '', home = '' } = {}) {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-backdrop';
     wrap.innerHTML = `<div class="modal stop-dialog" role="dialog" aria-modal="true" aria-labelledby="sdTitle">
       <h2 id="sdTitle">${esc(title)}</h2>${text ? `<p class="muted">${esc(text)}</p>` : ''}
+      ${note ? `<p class="stop-note small">${esc(note)}</p>` : ''}
       <input class="t stop-time" value="${esc(value)}" inputmode="decimal" autocomplete="off" aria-label="Stopuur">
+      ${home && home !== value ? `<button type="button" class="secondary small stop-home" data-a="home">🏠 Uur thuis (${esc(home)})</button>` : ''}
       <div class="row modal-actions">${busy ? '<button class="secondary" data-a="busy">Nog bezig</button>' : '<button class="secondary" data-a="busy">Annuleren</button>'}
         <button class="primary" data-a="ok">Bewaar</button></div></div>`;
     const inp = wrap.querySelector('input');
@@ -92,6 +123,7 @@ export function stopDialog({ title = 'Stopuur', text = '', value = '', busy = tr
       if (e.target === wrap) done(null);
       const a = e.target.closest('[data-a]')?.dataset.a;
       if (a === 'busy') done(null); else if (a === 'ok') ok();
+      else if (a === 'home') { inp.value = home; inp.classList.remove('bad'); inp.focus(); }
     });
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ok(); } if (e.key === 'Escape') done(null); });
     document.body.append(wrap);
@@ -146,11 +178,17 @@ export function pauseDialog({ pauses = [] } = {}) {
   });
 }
 
-/** Vandaag: het laatste blok loopt nog (geen rit erna, en de gsm zag je recent nog daar) */
+/**
+ * Vandaag: het laatste blok loopt nog (running: geen rit erna en de gsm zag je recent nog daar; het totaal
+ * loopt tot nu). Het laatste werkblok heeft hoe dan ook nog geen bevestigd einduur (endOpen): het
+ * stopuur staat op "bezig…" tot je het zelf invult of de dag bevestigt (dan komt het voorstel).
+ */
 export function markRunning(segs, now) {
   const s = [...segs].sort((a, b) => a.start - b.start);
   const last = s.filter((x) => x.kind !== 'pauze').at(-1);
   if (last && !TRAVEL.has(last.kind) && now - last.end < 20 * MIN) last.running = true;
+  const work = s.filter((x) => WORKLIKE.has(x.kind)).at(-1);
+  if (work && !work.running) work.endOpen = true;
   return segs;
 }
 
@@ -291,6 +329,17 @@ export function dayChecks(segs, rules, master = null) {
   const hasGapPause = s.some((x, i) => i > 0 && x.start - s[i - 1].end >= 15 * MIN);
   if (sum.workMinutes > 6 * 60 && !sum.minutes.pauze && !hasGapPause) out.push(['let', 'Meer dan 6 uur gewerkt zonder pauze.']);
   return out;
+}
+
+/**
+ * Eenvoudige weergave (zonder "Uren in detail") voor de tijdlijn en de agenda: een rit krijgt de soort
+ * (werf/atelier) van het blok waar hij bij hoort; woon-werk aan het begin of einde valt weg.
+ */
+export function simpleSegs(segs, rules = DEFAULT_RULES) {
+  const { groups, hidden } = employeeBlocks(segs, rules);
+  const kindOf = new Map();
+  for (const g of groups) if (!TRAVEL.has(segs[g.main].kind)) for (const k of g.members) kindOf.set(k, segs[g.main].kind);
+  return segs.map((s, i) => (hidden.has(i) ? null : TRAVEL.has(s.kind) && kindOf.has(i) ? { ...s, kind: kindOf.get(i) } : s)).filter(Boolean);
 }
 
 /**
@@ -497,7 +546,7 @@ export function needCardsHtml(ctx, master, username, date, { startedAt = new Map
       const head = `${title}${mates.length ? ` <small class="day-mates" title="Samen met ${esc(mates.join(', '))}">${esc(mates.map((x) => initials(x)).join(' '))}</small>` : ''}`;
       const body = `${site ? `<p class="need-site muted small">📍 ${esc(site.name)}${site.address ? ` · ${esc(site.address)}` : ''}${site.lat != null ? ` <a class="need-route" target="_blank" rel="noopener" href="${esc(routeUrl(site, ctx.prefs?.().nav ?? null))}">Route ›</a>` : ''}</p>` : ''}
         ${notes.map((x) => `<p class="muted small">${esc(x)}</p>`).join('')}
-        ${fold(`dneed-${date}-${id}`, '🧰 Materiaal nodig', `${has ? needHtml(need, { checkable: !!ctx.checks }) : ''}
+        ${fold(`dneed-${date}-${id}`, '🧰 Materiaal nodig', `${has ? needHtml(need, { checkable: true, who: (u) => alive(master.employees).find((e) => e.username === u)?.name ?? u }) : ''}
           <form class="need-add" data-p="${esc(id)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Toevoegen" aria-label="Mee te nemen toevoegen, bv. 2 st kabelgoot" autocomplete="off" enterkeyhint="next"></label></form>`,
           { open: needOpen(id), extra: `<span data-need-sum="${esc(id)}">${n ? `${n} mee te nemen` : ''}</span>`, cls: 'pp-sec pp-need-day' })}
         ${id === LEAVE ? '' : todoSectionHtml(ctx, id, { key: `d-${date}-${id}` })}`;
@@ -517,59 +566,40 @@ export function addNeedLine(ctx, date, projectId, text) {
   return true;
 }
 
-/** Afgevinkt materiaal (gedeeld met wie op hetzelfde project staat) laden, tonen en bewaren */
-function needChecks(el, ctx, username, date, onAdded = null) {
-  let checks = null;
+/**
+ * Materiaal nodig afvinken als ingeladen. Het vinkje staat bij de regel zelf in de planning:
+ * zelfde stand op Dag, Agenda en Projecten, gedeeld met de collega's en ook zonder internet.
+ */
+function needChecks(el, ctx, username, date) {
+  // dichtgeklapt project: "1 van 2 ingeladen" in de titel
   const show = () => {
-    for (const c of el.querySelectorAll('[data-ck]')) {
-      const hit = checks?.find((x) => x.projectId === c.dataset.ck && x.key === c.dataset.key);
-      c.checked = !!hit;
-      c.closest('.need-check').classList.toggle('done', !!hit);
-      c.closest('.need-check').querySelector('small').textContent = hit ? `✔ ${initials(hit.by ?? '')}` : '';
-      if (hit?.by) c.closest('.need-check').querySelector('small').title = `Afgevinkt door ${hit.by}`;
-    }
-    // dichtgeklapt project: "1 van 2 ingeladen" in de titel
     for (const sum of el.querySelectorAll('[data-need-sum]')) {
       const boxes = [...el.querySelectorAll(`[data-ck="${CSS.escape(sum.dataset.needSum)}"]`)];
       if (boxes.length) sum.textContent = `${boxes.filter((b) => b.checked).length} van ${boxes.length} ingeladen`;
     }
   };
-  const load = async () => {
-    // via het widget toegevoegd materiaal: in de planning opnemen (één keer per regel)
-    if (ctx.needAdds && el.querySelector('form.need-add')) {
-      try {
-        const adds = (await ctx.needAdds(date)) ?? [];
-        let changed = false;
-        for (const a of adds) {
-          const need = needOf(ctx.planning(), date, a.projectId);
-          if ((need?.deleted ? [] : need?.lines ?? []).some((l) => needKey(l.description) === needKey(a.description))) continue;
-          if (addNeedLine(ctx, date, a.projectId, { description: a.description, qty: a.qty ?? null, unit: a.unit ?? null })) changed = true;
-        }
-        if (changed && onAdded) { onAdded(); return; }
-      } catch { /* offline */ }
-    }
-    if (!ctx.checks || !el.querySelector('[data-ck]')) return;
-    show();
-    try { checks = (await ctx.checks(date)) ?? checks; } catch { /* offline */ }
-    show();
-  };
   const change = (t) => {
-    const body = { date, projectId: t.dataset.ck, key: t.dataset.key, done: t.checked };
-    const me = ctx.me?.() ?? {};
-    checks = (checks ?? []).filter((x) => !(x.projectId === body.projectId && x.key === body.key));
-    if (t.checked) checks.push({ projectId: body.projectId, key: body.key, by: me.name ?? username, at: Date.now() });
+    const on = t.checked;
+    ctx.store.change(PATHS.planning, { items: [] }, (pl) => updateNeedLine(pl, t.dataset.ck, t.dataset.key,
+      (l) => (on ? { ...l, done: true, done_by: username, done_at: Date.now() } : { ...l, done: false, done_by: null, done_at: null }), today()));
+    const row = t.closest('.need-check');
+    row?.classList.toggle('done', on);
+    const small = row?.querySelector('small');
+    if (small) small.textContent = on ? `✔ ${initials(ctx.me?.()?.name ?? username)}` : '';
     show();
-    ctx.setCheck(body).catch((err) => { toast(`Niet bewaard: ${err.message}`, 'err'); load(); });
   };
-  return { show, load, change };
+  return { show, load: show, change };
 }
 
-/** "Mee te nemen" in een ander scherm (Planning): afvinken en toevoegen zoals op Dag */
-export function wireNeeds(el, ctx, username, date, redraw) {
-  const ck = needChecks(el, ctx, username, date, redraw);
-  el.onchange = (e) => { if (e.target.dataset.ck) ck.change(e.target); };
-  onNeedSubmit(el, ctx, date, redraw);
-  ck.load();
+/** Materiaal nodig: opzij vegen = regel weg (voor iedereen op dat project), met ongedaan maken */
+function deleteNeed(ctx, box, redraw) {
+  const pid = box.dataset.needOf;
+  const key = box.dataset.needKey;
+  const before = projectNeedLines(ctx.planning(), pid, { from: today() });
+  const line = before.find((l) => needKey(l.description) === key);
+  ctx.store.change(PATHS.planning, { items: [] }, (pl) => updateNeedLine(pl, pid, key, () => null, today()));
+  redraw();
+  if (line) toast('Materiaal gewist', '', { label: 'Ongedaan maken', fn: () => { addNeedLine(ctx, today(), pid, line); redraw(); } });
 }
 
 /** Toevoegen aan "mee te nemen" (formulier onder de lijst) */
@@ -598,6 +628,7 @@ function renderFuture(el, { ctx, username, date }) {
     // gebruikt materiaal: opzij vegen = wissen (enkel waar je die dag aan het project werkte)
     wireSwipe(el, (box) => {
       if (box.dataset.vanItem) return removeVanItem(ctx, box.dataset.vanItem, username, () => { draw(); ck.load(); });
+      if (box.dataset.needKey) return deleteNeed(ctx, box, () => { draw(); ck.load(); });
       if (box.dataset.usedId) deleteUsed(ctx, box, () => { draw(); ck.load(); });
     });
   };
@@ -620,10 +651,9 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   const rules = rulesFrom(master);
   const again =(extra = {}) => renderDay(el, { ctx, username, date, raw, asAdmin, rawError, ...extra });
 
-  // De beheerder ziet enkel bevestigde uren (voorstellen en open dagen blijven bij de werknemer)
-  if (asAdmin && st.status !== 'bevestigd' && !editing) {
-    el.innerHTML = `<section class="card"><p class="muted">${st.status === 'nietgewerkt' ? 'Aangeduid als <b>niet gewerkt</b>.'
-      : `Deze dag is nog <b>niet bevestigd</b>.${info('Voorgestelde uren zijn enkel zichtbaar voor de werknemer zelf.')}`}</p></section>`;
+  // Beheerder: een dag in de toekomst heeft nog geen uren
+  if (asAdmin && date > today()) {
+    el.innerHTML = '<section class="card"><p class="muted">Deze dag is nog niet begonnen.</p></section>';
     return;
   }
   // Niet gewerkt aangevinkt
@@ -633,7 +663,8 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       <button class="secondary" data-act="worked">Toch gewerkt: uren ingeven</button></section>`;
     el.querySelector('[data-act=worked]').onclick = () => {
       saveDay(ctx, username, date, { status: 'concept', segmentsEdited: false, segments: [] });
-      ctx.notWorked?.(date, false);
+      // enkel de werknemer zelf (de server kent de dag van wie aangemeld is)
+      if (!asAdmin) ctx.notWorked?.(date, false);
       again();
     };
     return;
@@ -700,9 +731,14 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     const dis = readonly ? 'disabled' : '';
     const kinds = Object.entries(KINDS).filter(([k]) => k !== 'onbekend' || s.kind === 'onbekend')
       .map(([k, v]) => `<option value="${k}" ${k === s.kind ? 'selected' : ''}>${esc(v)}</option>`).join('');
-    const timeInput = (f) => `<input class="t ${s.auto?.[f] ? 'auto' : ''}" data-f="${f}" value="${localTime(s[f])}" inputmode="decimal" autocomplete="off"
-      aria-label="${f === 'start' ? 'Begin' : 'Einde'}" title="${s.auto?.[f] ? 'Automatisch ingevuld, pas gerust aan' : 'Typ bv. 8, 730, 7u30 of 16.45'}" ${dis}>`;
-    return `<div class="blk ${bad ? 'err' : ''}" data-kind="${s.kind}" data-i="${i}" data-g="${members.join(',')}">
+    // vandaag, einduur nog niet bevestigd: "bezig…" (tik erop = voorstel)
+    const busy = !readonly && date === today() && !!(s.openEnd || s.running || s.endOpen);
+    const timeInput = (f) => (f === 'end' && busy
+      ? `<input class="t auto open" data-f="end" value="" placeholder="bezig…" readonly inputmode="decimal" autocomplete="off" aria-label="Einde (nog bezig)">`
+      : `<input class="t ${s.auto?.[f] ? 'auto' : ''}" data-f="${f}" value="${localTime(s[f])}" inputmode="decimal" autocomplete="off"
+      aria-label="${f === 'start' ? 'Begin' : 'Einde'}" title="${s.auto?.[f] ? 'Automatisch ingevuld, pas gerust aan' : 'Typ bv. 8, 730, 7u30 of 16.45'}" ${dis}>`);
+    // opzij vegen = blok wissen (zoals een regel in de eenvoudige weergave)
+    return `${readonly ? '' : `<div class="mat-swipe can-swipe row-swipe blk-swipe" data-row="${members.join(',')}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>`}<div class="blk swipe-row ${bad ? 'err' : ''}" data-kind="${s.kind}" data-i="${i}" data-g="${members.join(',')}">
       <div class="blk-ico c-${c}" aria-hidden="true">${ICON[c] ?? '•'}</div>
       <div class="blk-head"><b>${esc(KINDS[s.kind] ?? s.kind)}</b><span class="muted">${esc(place || SUB[s.kind] || '')}</span></div>
       <div class="blk-time">${timeInput('start')}<span aria-hidden="true">→</span>${timeInput('end')}
@@ -722,7 +758,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
         </div></details>`}
       ${readonly && s.note ? `<div class="blk-msg muted">${esc(s.note)}</div>` : ''}
       ${bad ? '<div class="blk-msg danger">Einde ligt voor het begin.</div>' : ''}
-    </div>`;
+    </div>${readonly ? '' : '</div>'}`;
   }
 
   /**
@@ -738,9 +774,9 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     }
     const pauseMin = Math.round(pauses.reduce((t, k) => t + (segs[k].end - segs[k].start), 0) / MIN);
     // vandaag: zolang je nog bezig bent blijft de stop leeg (tik erop = voorstel); het totaal loopt tot nu
-    const lastM = segs[members.at(-1)] ?? s;
-    const open = !readonly && date === today() && !!(lastM.openEnd || lastM.running);
-    const shownEnd = open ? Math.max(s.end, Date.now()) : s.end;
+    const live = members.some((k) => segs[k]?.openEnd || segs[k]?.running);
+    const open = !readonly && date === today() && (live || members.some((k) => segs[k]?.endOpen));
+    const shownEnd = open && live ? Math.max(s.end, Date.now()) : s.end;
     const dur = Math.round((shownEnd - s.start) / MIN) - pauseMin;
     const bad = !(shownEnd > s.start);
     const dis = readonly ? 'disabled' : '';
@@ -949,6 +985,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       ${rawError ? `<div class="card"><p class="muted">⚠ ${esc(rawError)}</p></div>` : ''}
       ${declinedAnswer(raw) && !cur.edited && !readonly ? `<div class="notice">Je antwoordde <b>Nee</b> op "Aan het werk?" (${localTime(declinedAnswer(raw).ts)}). Vandaag wordt niets automatisch geregistreerd. Toch gewerkt? Voeg je blokken hieronder toe of <a href="#vraag/${declinedAnswer(raw).id}">wijzig je antwoord</a>.</div>` : ''}
       ${asAdmin && cur.status === 'bevestigd' ? changesHtml(cur, master) : ''}
+      ${asAdmin && cur.status !== 'bevestigd' ? `<div class="notice">Nog niet bevestigd door ${esc(alive(master.employees).find((e) => e.username === username)?.name ?? username)}: dit is het voorstel. Wat je hier aanpast, ziet de werknemer ook.</div>` : ''}
       ${!asAdmin && (!readonly || date >= today()) ? vanSectionHtml(ctx, username) : ''}${!asAdmin && !readonly ? neededHtml() : ''}
       <section class="card mat-card">
         <div class="row spread uren-head"><h2>${merged ? 'Uren' : 'Tijdsblokken'}</h2><span class="row">${pill}${readonly ? '<button class="secondary small" data-act="edit">✎ Uren aanpassen</button>' : ''}</span>${hol ? `<span class="pill red">${esc(hol)}</span>` : ''}</div>
@@ -986,8 +1023,8 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       </div>` : ''}
       <section class="card day-visual">
         <div class="row spread"><h3>De dag in beeld</h3><span class="muted small">${tot.start ? `${localTime(tot.start)} – ${localTime(tot.end)}` : ''}${km ? ` · ${km} km` : ''}</span></div>
-        <div style="margin-top:10px">${trackHtml(segs, date, hourRange([{ segs, date }], date))}</div>
-        ${legendHtml()}
+        <div style="margin-top:10px">${trackHtml(merged ? simpleSegs(segs, rules) : segs, date, hourRange([{ segs, date }], date))}</div>
+        ${merged ? legendHtml(['werf', 'atelier', 'pauze', 'gat']) : legendHtml()}
         ${order.length ? `<details class="day-split"><summary><b>Opsplitsing</b></summary><ul class="split-list">${order.filter(({ s }) => !merged || !TRAVEL.has(s.kind)).map(({ s }) => {
           const c = CAT[s.kind] ?? 'onbekend';
           const p = s.projectId ? projectLabel(master.projects.find((x) => x.id === s.projectId), master) : '';
@@ -1012,12 +1049,14 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   async function askStop(i, firstIdx, why = '') {
     const first = segs[firstIdx] ?? segs[i];
     if (!first) return false;
-    const sug = suggestStop(dayState(ctx, username, date, raw).auto, first.start, date === today() ? Date.now() : null);
+    const sug = stopProposal(dayState(ctx, username, date, raw).auto, first.start, { now: date === today() ? Date.now() : null, badges: raw?.badges ?? [] });
     const label = projectLabel(master.projects.find((p) => p.id === segs[i]?.projectId), master) || KINDS[segs[i]?.kind] || 'Regel';
     const v = await stopDialog({
       title: `Stopuur · ${label}`,
       text: why || `Start ${localTime(first.start)}. Het voorstel van de app staat ingevuld: pas het gerust aan.`,
-      value: sug ? localTime(sug) : '',
+      value: sug.value ? localTime(sug.value) : '',
+      note: sug.note,
+      home: sug.home ? localTime(sug.home) : '',
     });
     if (!v) return false;
     const inp = el.querySelector(`.blk[data-i="${i}"] input.t[data-f=end]`);
@@ -1196,7 +1235,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
         persistSegments(); draw();
         return;
       }
-      if (f === 'end') for (const x of mem) { delete x.openEnd; delete x.running; }
+      if (f === 'end') for (const x of mem) { delete x.openEnd; delete x.running; delete x.endOpen; }
       if (f === 'start' || f === 'end') {
         const hhmm = parseTime(t.value);
         if (!hhmm) { t.classList.add('bad'); toast('Tijd niet herkend. Typ bv. 8, 730, 7u30 of 16.45', 'err'); return; }
@@ -1319,7 +1358,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     const mem = t.dataset.pi != null ? [i] : (box?.dataset.g || String(i ?? '')).split(',').filter(Boolean);
     const s = mem.length ? segs[Number(mem.at(-1))] : null;
     // vandaag, regel nog bezig: tik op Stop = pop-up met het voorgestelde stopuur
-    if (t.dataset.f === 'end' && t.dataset.pi == null && date === today() && s && (t.classList.contains('open') || s.end > Date.now() || s.openEnd || s.running)) {
+    if (t.dataset.f === 'end' && t.dataset.pi == null && date === today() && s && (t.classList.contains('open') || s.end > Date.now() || s.openEnd || s.running || s.endOpen)) {
       t.blur();
       askStop(Number(i), Number(mem[0]));
       return;
@@ -1395,10 +1434,10 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     const before = segs.map((x) => ({ ...x }));
     segs = segs.filter((_, k) => !mem.includes(k));
     persistSegments(); draw();
-    toast('Regel gewist', '', { label: 'Ongedaan maken', fn: () => { segs = before; persistSegments(); draw(); } });
+    toast(merged ? 'Regel gewist' : 'Blok gewist', '', { label: 'Ongedaan maken', fn: () => { segs = before; persistSegments(); draw(); } });
   }
   if (readonly && !asAdmin) wireSwipe(el, (box) => { if (box.dataset.vanItem) removeVanItem(ctx, box.dataset.vanItem, username, () => draw()); });
-  if (!readonly) wireSwipe(el, (box) => (box.dataset.vanItem ? removeVanItem(ctx, box.dataset.vanItem, username, () => draw()) : box.dataset.usedId ? deleteUsed(ctx, box, () => draw()) : box.dataset.row != null ? delRow(box.dataset.row) : delMat(Number(box.dataset.m))));
+  if (!readonly) wireSwipe(el, (box) => (box.dataset.vanItem ? removeVanItem(ctx, box.dataset.vanItem, username, () => draw()) : box.dataset.needKey ? deleteNeed(ctx, box, () => { draw(); loadChecks(); }) : box.dataset.usedId ? deleteUsed(ctx, box, () => draw()) : box.dataset.row != null ? delRow(box.dataset.row) : delMat(Number(box.dataset.m))));
 
   el.onclick = (e) => {
     const btn = e.target.closest('[data-act]');
@@ -1483,11 +1522,11 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       delMat(Number(e.target.closest('.mat').dataset.m));
     } else if (act === 'confirm') {
       // vandaag nog een regel bezig: eerst het stopuur kiezen (pop-up met voorstel), daarna opnieuw bevestigen
-      if (date === today() && segs.some((x) => x.openEnd || x.running)) {
+      if (date === today() && segs.some((x) => x.openEnd || x.running || x.endOpen)) {
         (async () => {
           for (let n = 0; n < 6; n++) {
             const g = (merged ? employeeBlocks(segs, rules).groups : segs.map((_, k) => ({ main: k, members: [k] })))
-              .find((x) => x.members.some((k) => segs[k].openEnd || segs[k].running));
+              .find((x) => x.members.some((k) => segs[k].openEnd || segs[k].running || segs[k].endOpen));
             if (!g) break;
             const ok = await askStop(g.main, g.members[0], 'Je bevestigt de dag. Wanneer ben je gestopt? Het voorstel van de app staat ingevuld.');
             if (!ok) { toast('Nog niet bevestigd: kies eerst je stopuur.', 'err'); return; }
@@ -1519,7 +1558,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       if (err) { slot.innerHTML = `<div class="error">${esc(err)}</div>`; return; }
       if (!segs.length && !confirm('Er staan geen blokken op deze dag. Toch bevestigen?')) return;
       material = material.filter((m) => m.description);
-      const finalSegs = [...segs].sort((a, b) => a.start - b.start).map(({ candidates, openEnd, running, ...s }) => s);
+      const finalSegs = [...segs].sort((a, b) => a.start - b.start).map(({ candidates, openEnd, running, endOpen, ...s }) => s);
       // automatisch voorstel bewaren (enkel bij de eerste keer bevestigen) om manuele aanpassingen te tonen aan de beheerder
       const proposalSaved = st.savedProposal ?? compactSegments(roundSegments((st.auto ?? []).map(({ openBadge, ...s }) => s), rules));
       const changes = diffSegments(proposalSaved, compactSegments(finalSegs)).length;
