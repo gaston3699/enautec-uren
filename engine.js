@@ -293,16 +293,41 @@ export function dropTrailingPause(segs, now = null) {
   return segs.filter((s) => s.kind !== 'pauze' || (now != null && s.end > now) || workedAfter(segs, s.end));
 }
 
+/**
+ * Thuiswerk ("Aan het werk?" thuis, Ja): een werkblok thuis vanaf het gekozen startuur tot je vertrekt
+ * (het eerste blok daarna), of tot nu als je nog thuis bent (vandaag: loopt nog). De rit waarmee je
+ * daarna vertrekt telt als werk (verplaatsing), niet als woon-werk.
+ */
+function addHomeWork(out, a, now, TRAVEL) {
+  const Q = 15 * MIN;
+  const q = (ts) => Math.round(ts / Q) * Q;
+  const hs = q(a.answer.startAt ?? a.ts);
+  // er loopt al iets op dat moment (bv. een rit): geen thuisblok
+  if (out.some((s) => s.start <= hs && s.end > hs + MIN)) return;
+  const next = out.filter((s) => s.start >= hs).sort((x, y) => x.start - y.start)[0] ?? null;
+  const running = !next && now != null && now > hs && now - hs < 16 * 3600000;
+  const he = next ? next.start : running ? now : Math.max(hs + Q, q(a.answer.at ?? a.answeredAt ?? hs));
+  if (he - hs < MIN) return;
+  out.push({ start: hs, end: he, kind: 'werk', siteId: a.answer.siteId ?? a.siteId ?? null, projectId: a.answer.projectId ?? null,
+    ...(a.answer.workType ? { workType: a.answer.workType } : {}), candidates: [], source: 'thuis', answered: true, ...(running ? { running: true } : {}) });
+  out.sort((x, y) => x.start - y.start);
+  if (next && next.kind === 'woon-werk' && next.start - he <= 5 * MIN) next.kind = 'verplaatsing';
+}
+
 function applyAnswersRaw(segs, answers, now) {
-  const start = answers.filter((a) => a.kind === 'start' && a.answer).at(-1);
+  // enkel een echt ja/nee telt ("nog niet" thuis of een vervallen vraag niet)
+  const start = answers.filter((a) => a.kind === 'start' && ['ja', 'nee'].includes(a.answer?.answer)).at(-1);
   if (start?.answer.answer === 'nee') return { segs: [], declined: start };
   const out = segs.map((s) => ({ ...s }));
   const TRAVEL = new Set(['verplaatsing', 'woon-werk']);
-  if (start?.answer.answer === 'ja' && (start.answer.siteType ?? start.siteType) !== 'atelier') {
+  const isHome = (a) => (a.answer?.siteType ?? a.siteType) === 'thuis';
+  const homeStart = start?.answer.answer === 'ja' && isHome(start) ? start : null;
+  if (homeStart) addHomeWork(out, homeStart, now, TRAVEL);
+  if (start?.answer.answer === 'ja' && !homeStart && (start.answer.siteType ?? start.siteType) !== 'atelier') {
     const firstStay = out.find((s) => !TRAVEL.has(s.kind) && s.kind !== 'pauze');
     for (const s of out) if (s.kind === 'woon-werk' && firstStay && s.end <= firstStay.start + MIN) s.kind = 'verplaatsing';
   }
-  const picks = answers.filter((a) => a.answer && ((a.kind === 'start' && a.answer.answer === 'ja') || (a.kind === 'waar' && ['klant', 'geen'].includes(a.answer.answer))));
+  const picks = answers.filter((a) => a.answer && ((a.kind === 'start' && a.answer.answer === 'ja' && !isHome(a)) || (a.kind === 'waar' && ['klant', 'geen'].includes(a.answer.answer))));
   for (const a of picks) {
     // blok waarin de werknemer toen was, of het eerste blok dat kort erna begint
     let i = out.findIndex((s) => !TRAVEL.has(s.kind) && s.start <= a.ts + 5 * MIN && s.end > a.ts);

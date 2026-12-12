@@ -1,7 +1,8 @@
 // Pushmeldingen in de app: inschrijven, en het vraagscherm ("Aan het werk?", "Bij wie ben je?").
 import { PATHS, EMPTY_MASTER } from './store.js';
 import { distance } from './geo.js';
-import { localTime, today } from './time.js';
+import { localTime, localToTs, today } from './time.js';
+import { parseTime } from './periods.js';
 import { esc, uid, alive, byName, toast, projectLabel, info } from './ui.js';
 import { confirmDialog } from './update.js';
 import { workTypeOptions, newProjectDialog } from './projects.js';
@@ -129,6 +130,62 @@ function renderPause(el, { q, ctx, answer }) {
   };
 }
 
+/**
+ * "Aan het werk?" terwijl je nog thuis bent (om 08:00): thuiswerk met zelf gekozen startuur,
+ * project (mag leeg, bv. offertes of facturatie) en type werk. "Nog niet" laat de dag open:
+ * de gewone vraag komt nog als je ergens anders aankomt.
+ */
+function renderHome(el, { q, ctx, answer, planned = [] }) {
+  const m = ctx.master();
+  const projects = alive(m.projects).filter((p) => p.active !== false)
+    .sort((a, b) => (planned.includes(b.id) - planned.includes(a.id)) || projectLabel(a, m).localeCompare(projectLabel(b, m)));
+  const prev = q.answer?.answer && q.answer.answer !== 'vervallen' ? q.answer : null;
+  const Q = 15 * 60000;
+  const startVal = localTime(prev?.startAt ?? Math.round(q.ts / Q) * Q);
+  const pick = prev?.projectId ?? projects.find((p) => planned.includes(p.id))?.id ?? '';
+  el.innerHTML = `<section class="card question">
+    <h1>Aan het werk?</h1>
+    <p class="muted">Je bent nog thuis. Werk je vandaag (een deel) van thuis, bv. software, offertes of facturatie?${q.date !== today() ? ` (${esc(q.date)})` : ''}</p>
+    ${prev ? `<p class="pill ok">Al beantwoord: ${prev.answer === 'nee' ? 'niet aan het werk' : prev.answer === 'later' ? 'nog niet / niet van thuis' : `thuiswerk vanaf ${esc(localTime(prev.startAt ?? q.ts))}`}. Je kan je antwoord nog wijzigen.</p>` : ''}
+    <label class="q-field"><span>Begonnen om</span><input id="qStart" class="t" value="${esc(startVal)}" inputmode="decimal" autocomplete="off" aria-label="Startuur"></label>
+    <label class="q-field"><span>Project (mag leeg)</span><select id="qProject"><option value="">— geen project —</option>
+      ${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === pick ? 'selected' : ''}>${esc(projectLabel(p, m))}${planned.includes(p.id) ? ' (gepland)' : ''}</option>`).join('')}</select></label>
+    <label class="q-field"><span>Type werk</span><select id="qWorkType">${workTypeOptions(m, prev?.workType)}</select></label>
+    <div class="err-slot"></div>
+    <div class="q-actions">
+      <button class="primary big" data-act="ja">🏠 Ja, ik werk van thuis</button>
+      <button class="secondary" data-act="later">Nog niet / niet van thuis</button>
+      <button class="secondary" data-act="nee">Ik werk vandaag niet</button>
+    </div>
+    <p class="muted small">Ben je al vertrokken? Kies "Nog niet / niet van thuis" en open OwnTracks even, dan wordt je locatie weer gevolgd.</p>
+  </section>`;
+  const projSel = el.querySelector('#qProject');
+  const wtSel = el.querySelector('#qWorkType');
+  const followType = () => {
+    const wt = projects.find((p) => p.id === projSel.value)?.work_type;
+    if (wt && [...wtSel.options].some((o) => o.value === wt)) wtSel.value = wt;
+  };
+  projSel.onchange = followType;
+  if (!prev?.workType) followType();
+  const err = (t) => { el.querySelector('.err-slot').innerHTML = t ? `<div class="error">${esc(t)}</div>` : ''; };
+  el.querySelector('.q-actions').onclick = async (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (!act) return;
+    err('');
+    if (act === 'nee') {
+      const sure = await confirmDialog({ title: 'Ben je zeker?', text: 'Dan wordt de rest van vandaag niets geregistreerd en krijg je vandaag geen vragen meer.', ok: 'Ja, ik werk niet', cancel: 'Terug' });
+      if (!sure) return;
+      return answer({ answer: 'nee' });
+    }
+    if (act === 'later') return answer({ answer: 'later' });
+    const hhmm = parseTime(el.querySelector('#qStart').value);
+    if (!hhmm) return err('Vul het uur in waarop je begonnen bent, bv. 7:30.');
+    const startAt = Math.round(localToTs(q.date, hhmm) / Q) * Q;
+    if (startAt > Date.now() + Q) return err('Dat uur ligt nog in de toekomst.');
+    return answer({ answer: 'ja', siteType: 'thuis', siteId: q.siteId ?? null, customerId: null, projectId: projSel.value || null, workType: wtSel.value || null, startAt });
+  };
+}
+
 const fmtKm = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1).replace('.', ',')} km`);
 
 /**
@@ -137,6 +194,7 @@ const fmtKm = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).
  */
 export function renderQuestion(el, { q, ctx, answer, planned = [] }) {
   if (q.kind === 'pauze' || q.kind === 'pauze_einde') return renderPause(el, { q, ctx, answer });
+  if (q.kind === 'start' && q.siteType === 'thuis') return renderHome(el, { q, ctx, answer, planned });
   const m = ctx.master();
   const customers = alive(m.customers).sort(byName);
   let projects = alive(m.projects).filter((p) => p.active !== false);
@@ -200,14 +258,22 @@ export function renderQuestion(el, { q, ctx, answer, planned = [] }) {
       projects = alive(ctx.master().projects).filter((x) => x.active !== false);
       projSel.innerHTML = projOptions(inAtelier ? null : chosen, p?.id ?? null);
       if (p) projSel.value = p.id;
+      followType();
       return;
     }
-    // soort werk blijft standaard "Elektrische werken" (niet overnemen van het project)
+    followType();
   };
+  // het type werk dat bij het gekozen project ingevuld is, wordt de standaard (daarna vrij te wijzigen)
+  function followType() {
+    const wt = projects.find((p) => p.id === projSel.value)?.work_type;
+    if (wt && [...wtSel.options].some((o) => o.value === wt)) wtSel.value = wt;
+  }
+  if (!prev?.workType) followType();
   const setCustomer = (cid, siteId) => {
     chosen = cid || null;
     chosenSite = siteId ?? near.get(chosen)?.site.id ?? null;
     projSel.innerHTML = projOptions(chosen, null);
+    followType();
   };
   el.querySelectorAll('input[name=cust]').forEach((r) => r.onchange = () => { setCustomer(r.value, r.dataset.site); const o = el.querySelector('#qOther'); if (o) o.value = ''; });
   const other = el.querySelector('#qOther');

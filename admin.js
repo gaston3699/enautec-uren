@@ -16,7 +16,7 @@ import { renderProjects } from './projecten.js';
 import { confirmDialog } from './update.js';
 import { trackHtml, dayTotals } from './report.js';
 import { hue } from './calendar.js';
-import { esc, uid, alive, byName, projectLabel, toast, copyText, sha256, personPickHtml, info, fold, iosGroup, iosRow, matRowHtml, matAddHtml, wireSwipe, dropFile } from './ui.js';
+import { esc, uid, alive, byName, projectLabel, toast, copyText, sha256, personPickHtml, info, fold, iosGroup, iosRow, matRowHtml, matAddHtml, wireSwipe, dropFile, listFilterHtml, LIST_SEARCH_MIN } from './ui.js';
 
 /**
  * Wie badgede, volgens de tekst van Loxone:
@@ -984,7 +984,8 @@ export class Admin {
     const me = this.ctx.hasOwn?.() ? this.ctx.me?.()?.username ?? null : null;
     const dot = (st) => (st.status === 'bevestigd' ? 'ok' : st.status === 'nietgewerkt' ? 'off' : 'warn');
     const who = view.querySelector('#ovWho');
-    who.innerHTML = `<span class="muted small">Dag van</span>${me ? `<button type="button" class="ov-chip ${!this.openEmp ? 'on' : ''}" data-who="">Ik</button>` : ''}
+    const others = rows.filter(({ e }) => e.username !== me);
+    who.innerHTML = `<span class="muted small">Dag van</span>${others.length > LIST_SEARCH_MIN ? listFilterHtml('.ov-chip[data-who]:not([data-who=""])', '🔍 Zoek…', '.ov-who') : ''}${me ? `<button type="button" class="ov-chip ${!this.openEmp ? 'on' : ''}" data-who="">Ik</button>` : ''}
       ${rows.filter(({ e }) => e.username !== me).map(({ e, st }) => `<button type="button" class="ov-chip ${this.openEmp === e.username ? 'on' : ''}" data-who="${esc(e.username)}"><i class="ov-dot ${dot(st)}" aria-hidden="true"></i>${esc(e.name.split(' ')[0])}</button>`).join('')}`;
     const pick = (u, scroll) => {
       this.openEmp = u || null;

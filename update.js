@@ -57,6 +57,31 @@ async function applyUpdate() {
   waiting.postMessage({ type: 'SKIP_WAITING' });
 }
 
+/**
+ * Venster met eigen knoppen. buttons: [{ a, label, cls }]; focus = welke knop gemarkeerd staat (Enter).
+ * Geeft de gekozen a terug, of null bij een tik naast het venster of Esc (= niets doen).
+ */
+export function choiceDialog({ title, text, buttons, focus }) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-backdrop';
+    wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="mTitle">
+      <h2 id="mTitle">${esc(title)}</h2>
+      <p>${esc(text)}</p>
+      <div class="row modal-actions">${buttons.map((b) => `<button class="${esc(b.cls ?? 'secondary')}" data-a="${esc(b.a)}">${esc(b.label)}</button>`).join('')}</div></div>`;
+    const done = (v) => { wrap.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') done(null); };
+    wrap.addEventListener('click', (e) => {
+      if (e.target === wrap) return done(null);
+      const a = e.target.closest('[data-a]')?.dataset.a;
+      if (a) done(a);
+    });
+    document.addEventListener('keydown', onKey);
+    document.body.append(wrap);
+    wrap.querySelector(`[data-a="${CSS.escape(focus ?? buttons.at(-1).a)}"]`)?.focus();
+  });
+}
+
 /** Offline-module registreren en op updates letten */
 export async function initUpdates() {
   if (!('serviceWorker' in navigator)) return;

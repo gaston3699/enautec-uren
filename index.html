@@ -468,6 +468,8 @@ tr.total td { font-weight: 700; background: var(--surface2); }
 .cal-of-pick { display: grid; gap: 2px; min-width: 160px; }
 /* Agenda: ruimte tussen "Agenda's" en Dag/Week/Maand */
 .cal-of + .subtabs { margin-top: 14px; }
+/* Beheer → Agenda: ruimte tussen "Agenda's" en Dag-Week-Maand */
+.plan-admin .person-pick + #plCal { margin-top: 14px; }
 /* Beheer → Agenda → Dag: "Dag van" Ik / werknemers */
 .ov-who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 12px; }
 .ov-who > .muted { margin-right: 4px; }
@@ -1374,6 +1376,27 @@ html.test .topbar { border-bottom-style: dashed; }
 .pp-finish { margin-top: 10px; width: 100%; }
 .ti-list li > span { flex-basis: 100%; }
 html.test .topbar::after { content: 'TEST'; position: absolute; right: 50%; bottom: -12px; transform: translateX(50%); background: var(--red); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 8px; border-radius: 99px; letter-spacing: .1em; }
+
+/* zoeken in lange lijsten: zoekveld boven tabellen, in de personenkiezer en bij "Dag van" */
+.list-filter { width: 100%; max-width: 420px; margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; border: .5px solid var(--line); background: var(--surface); color: var(--fg); font: inherit; }
+.table-filter { position: sticky; left: 0; display: block; }
+.pp-list > .list-filter { margin: 8px 10px; width: calc(100% - 20px); max-width: none; }
+.ov-who > .list-filter { flex: 1 1 100%; max-width: none; margin: 0 0 4px; }
+[hidden].pp-row, tr[hidden], .ov-chip[hidden] { display: none !important; }
+@media print { .list-filter { display: none !important; } }
+/* keuzelijst met zoekveld */
+.sel-sheet { display: flex; flex-direction: column; max-height: min(80vh, 640px); padding: 16px 0 8px; }
+.sel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px; }
+.sel-head h2 { margin: 0; font-size: 17px; }
+.sel-q { margin: 10px 16px 6px; padding: 9px 12px; border-radius: 10px; border: .5px solid var(--line); background: var(--bg); color: var(--fg); font: inherit; }
+.sel-list { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 0 4px; }
+.sel-opt { display: block; width: 100%; text-align: left; padding: 11px 12px; min-height: 44px; background: none; border: 0; border-bottom: .5px solid var(--line); color: var(--fg); font: inherit; cursor: pointer; border-radius: 0; }
+.sel-opt:hover, .sel-opt:focus { background: var(--accent-soft, rgba(0,0,0,.05)); outline: none; }
+.sel-opt.on { font-weight: 600; color: var(--accent-ink); background: var(--accent-soft); }
+.sel-opt.on::after { content: ' ✓'; }
+.sel-act { color: var(--accent-ink); font-weight: 600; }
+.sel-grp { font-size: 12px; color: var(--muted); padding: 10px 12px 2px; text-transform: uppercase; letter-spacing: .03em; }
+.sel-more { padding: 8px 12px; }
 </style>
 </head>
 <body>

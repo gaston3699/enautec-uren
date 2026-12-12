@@ -68,6 +68,7 @@ export function personPickHtml({ id = '', name = '', people = [], selected = [],
   return `<details class="person-pick" ${id ? `id="${esc(id)}"` : ''} data-empty="${esc(empty)}">
     <summary aria-label="${esc(label)}"><span class="pp-label">${esc(label)}</span><span class="pp-sum">${pickSummary(people.filter((p) => sel.has(p.value)), empty)}</span><span class="chev" aria-hidden="true">›</span></summary>
     <div class="pp-list" role="group" aria-label="${esc(label)}">
+      ${people.length > LIST_SEARCH_MIN ? listFilterHtml('.pp-row', '🔍 Zoek een naam…', '.pp-list') : ''}
       ${people.map((p) => `<label class="pp-row ${sel.has(p.value) ? 'on' : ''}" data-short="${esc(p.short ?? initials(p.label))}"><span>${esc(p.label)}</span>
         <input type="checkbox" class="ios-switch" ${name ? `name="${esc(name)}"` : ''} value="${esc(p.value)}" ${sel.has(p.value) ? 'checked' : ''}></label>`).join('')}
     </div></details>`;
@@ -90,6 +91,152 @@ if (typeof document !== 'undefined') {
   document.addEventListener('click', (e) => {
     document.querySelectorAll('.person-pick[open]').forEach((d) => { if (!d.contains(e.target)) d.open = false; });
   });
+}
+
+// ---------- Zoeken in lange lijsten ----------
+/** Vanaf zoveel keuzes krijgt een lijst een zoekveld */
+export const LIST_SEARCH_MIN = 8;
+const norm = (t) => String(t ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+/** Past de tekst bij de zoekterm? (alle woorden moeten erin staan, hoofdletters en accenten tellen niet) */
+export const matchesQuery = (text, q) => { const t = norm(text); return norm(q).split(/\s+/).filter(Boolean).every((w) => t.includes(w)); };
+/** Zoekveld dat de elementen `items` (binnen de dichtste `root`, anders de ouder) filtert terwijl je typt */
+export const listFilterHtml = (items, placeholder = '🔍 Zoeken…', root = '') =>
+  `<input type="search" class="list-filter" data-items="${esc(items)}" ${root ? `data-root="${esc(root)}"` : ''} placeholder="${esc(placeholder)}" autocomplete="off" aria-label="Zoeken">`;
+
+function applyListFilter(f) {
+  const root = f.dataset.root ? f.closest(f.dataset.root) : f.parentElement;
+  for (const it of root?.querySelectorAll(f.dataset.items) ?? []) {
+    // tussentitels in een tabel (enkel th) blijven staan
+    it.hidden = !(it.matches('[data-always]') || (it.tagName === 'TR' && !it.querySelector(':scope > td')) || matchesQuery(it.textContent, f.value));
+  }
+}
+
+/**
+ * Elke tabel met meer dan 10 rijen krijgt een zoekveld erboven (overal in de app, ook bij de werknemer).
+ * Wordt de tabel opnieuw getekend, dan blijft het zoekveld (en wat erin staat) gewoon werken.
+ */
+let tfSeq = 0;
+function enhanceTables() {
+  for (const t of document.querySelectorAll('table:not([data-tf]):not(.fb-table):not(.cmp-table)')) {
+    if ((t.tBodies[0]?.rows.length ?? 0) <= 10) continue;
+    t.dataset.tf = '1';
+    if (!t.id) t.id = `tf${++tfSeq}`;
+    let f = t.previousElementSibling;
+    if (!f?.classList.contains('table-filter')) {
+      f = document.createElement('input');
+      f.type = 'search';
+      f.className = 'list-filter table-filter';
+      f.placeholder = '🔍 Zoeken in deze lijst…';
+      f.autocomplete = 'off';
+      f.setAttribute('aria-label', 'Zoeken in de tabel');
+      f.dataset.root = 'body';
+      t.before(f);
+    }
+    f.dataset.items = `#${t.id} > tbody > tr`;
+    if (f.value) applyListFilter(f);
+  }
+}
+
+/**
+ * Keuzelijsten met veel keuzes (projecten, klanten, werknemers, …): tikken opent een lijst met bovenaan
+ * een zoekveld. Het gewone <select> blijft eronder bestaan (waarde en "change" zoals altijd), dus alle
+ * bestaande code werkt verder. Korte lijsten en <select data-native> blijven gewone keuzelijsten.
+ */
+const SELECT_SEARCH_MIN = 10;
+const wantsSearch = (s) => s?.tagName === 'SELECT' && !s.multiple && !s.disabled && !s.hasAttribute('data-native') && s.options.length > SELECT_SEARCH_MIN;
+
+export function openSelectSearch(sel) {
+  if (document.querySelector('.sel-sheet')) return;
+  const title = sel.getAttribute('aria-label') || sel.closest('label')?.querySelector('span')?.textContent?.trim() || 'Kiezen';
+  const opts = [...sel.options].map((o, i) => ({ i, v: o.value, t: o.textContent.trim(), dis: o.disabled, grp: o.parentElement?.tagName === 'OPTGROUP' ? o.parentElement.label : '' }));
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop sel-backdrop';
+  wrap.innerHTML = `<div class="modal sel-sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+    <div class="sel-head"><h2>${esc(title)}</h2><button type="button" class="link" data-a="close">Sluiten</button></div>
+    <input type="search" class="sel-q" placeholder="🔍 Typ om te zoeken…" autocomplete="off" aria-label="Zoeken">
+    <div class="sel-list" role="listbox"></div></div>`;
+  const list = wrap.querySelector('.sel-list');
+  const q = wrap.querySelector('.sel-q');
+  const draw = () => {
+    const term = q.value.trim();
+    // lege keuze ("— kies —") enkel zonder zoekterm; acties zoals "+ Nieuw project…" altijd onderaan
+    const hits = opts.filter((o) => !o.dis && !o.v.startsWith('__') && (term ? o.v && matchesQuery(`${o.t} ${o.grp}`, term) : true));
+    const acts = opts.filter((o) => !o.dis && o.v.startsWith('__'));
+    let grp = null;
+    const rows = [];
+    for (const o of hits.slice(0, 300)) {
+      if (o.grp && o.grp !== grp) { grp = o.grp; rows.push(`<div class="sel-grp">${esc(grp)}</div>`); }
+      rows.push(`<button type="button" class="sel-opt ${o.i === sel.selectedIndex ? 'on' : ''}" role="option" data-i="${o.i}">${esc(o.t || '—')}</button>`);
+    }
+    if (hits.length > 300) rows.push(`<p class="muted small sel-more">Nog ${hits.length - 300} andere: typ verder om te verfijnen.</p>`);
+    if (!hits.length) rows.push('<p class="muted small sel-more">Niets gevonden.</p>');
+    for (const o of acts) rows.push(`<button type="button" class="sel-opt sel-act" role="option" data-i="${o.i}">${esc(o.t)}</button>`);
+    list.innerHTML = rows.join('');
+  };
+  const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey, true); };
+  const choose = (i) => {
+    close();
+    if (sel.selectedIndex === i) return;
+    sel.selectedIndex = i;
+    sel.dispatchEvent(new Event('input', { bubbles: true }));
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); sel.focus(); }
+    else if (e.key === 'Enter' && document.activeElement === q) { e.preventDefault(); const first = list.querySelector('.sel-opt'); if (first) choose(Number(first.dataset.i)); }
+    else if (e.key === 'ArrowDown' && document.activeElement === q) { e.preventDefault(); list.querySelector('.sel-opt')?.focus(); }
+  };
+  wrap.addEventListener('click', (e) => {
+    if (e.target === wrap || e.target.closest('[data-a=close]')) return close();
+    const b = e.target.closest('.sel-opt');
+    if (b) choose(Number(b.dataset.i));
+  });
+  q.addEventListener('input', draw);
+  document.addEventListener('keydown', onKey, true);
+  draw();
+  document.body.append(wrap);
+  sel.blur();
+  // op een computer meteen typen; op de gsm eerst de lijst zien (het klavier komt bij een tik op het zoekveld)
+  if (!matchMedia('(pointer: coarse)').matches) q.focus();
+  list.querySelector('.sel-opt.on')?.scrollIntoView({ block: 'center' });
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('input', (e) => { if (e.target.classList?.contains('list-filter')) applyListFilter(e.target); }, true);
+  // keuzelijsten met zoekveld: tik (gsm), klik (computer) of Enter/spatie (toetsenbord)
+  let touch0 = null;
+  let touchAt = 0;
+  document.addEventListener('touchstart', (e) => {
+    const s = e.target.closest?.('select');
+    touch0 = wantsSearch(s) ? { s, x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { capture: true, passive: true });
+  document.addEventListener('touchend', (e) => {
+    if (!touch0) return;
+    const t = e.changedTouches[0];
+    const { s, x, y } = touch0;
+    touch0 = null;
+    touchAt = Date.now();
+    if (Math.hypot(t.clientX - x, t.clientY - y) > 10) return;
+    e.preventDefault();
+    openSelectSearch(s);
+  }, { capture: true, passive: false });
+  document.addEventListener('mousedown', (e) => {
+    const s = e.target.closest?.('select');
+    if (!wantsSearch(s) || e.button !== 0) return;
+    e.preventDefault();
+    if (Date.now() - touchAt < 800) return; // al geopend via de tik
+    openSelectSearch(s);
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (!wantsSearch(e.target) || !(e.key === 'Enter' || e.key === ' ' || (e.altKey && e.key === 'ArrowDown'))) return;
+    e.preventDefault();
+    openSelectSearch(e.target);
+  }, true);
+  // tabellen: na elke wijziging van de pagina nagaan of er een lange tabel bijkwam
+  let tfPending = false;
+  const schedule = () => { if (tfPending) return; tfPending = true; requestAnimationFrame(() => { tfPending = false; enhanceTables(); }); };
+  const startObs = () => { new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true }); schedule(); };
+  if (document.body) startObs(); else document.addEventListener('DOMContentLoaded', startObs);
 }
 
 // ---------- Instellingen zoals iOS ----------

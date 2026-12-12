@@ -3,7 +3,7 @@ import { buildTimeline, summarize, roundSegments, applyAnswers, diffSegments, co
 import { localTime, localToTs, dayRange, fmtHours, fmtDate, today, shiftDate, datesBetween } from './time.js';
 import { PATHS } from './store.js';
 import { esc, uid, alive, projectLabel, byName, toast, resolveId, info, fold, matRowHtml, matAddHtml, wireSwipe, initials, suggestOn } from './ui.js';
-import { confirmDialog } from './update.js';
+import { confirmDialog, choiceDialog } from './update.js';
 import { workTypeOptions, workTypeName, newProjectDialog, defaultWorkType, workTypesOf, LOAD_WORK_TYPE, SHORT_ATELIER_MIN, needsProject, workTypeNoProject } from './projects.js';
 import { parseTime, weekStart, expectedMinutes, monthDays, holidayName } from './periods.js';
 import { trackHtml, legendHtml, counterHtml, hourRange, gapsOf, dayTotals, savedDays, CAT } from './report.js';
@@ -105,17 +105,17 @@ export function stopProposal(auto, rowStart, { now = null, badges = [] } = {}) {
  * note = uitleg bij het voorstel; home = uur thuis ("HH:MM"): knop om dat uur in te vullen.
  * Geeft het gekozen uur ("HH:MM") of null (nog bezig / gesloten).
  */
-export function stopDialog({ title = 'Stopuur', text = '', value = '', busy = true, note = '', home = '' } = {}) {
+export function stopDialog({ title = 'Stopuur', text = '', value = '', busy = true, note = '', home = '', ok: okLabel = 'Bewaar', label = 'Stopuur' } = {}) {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-backdrop';
     wrap.innerHTML = `<div class="modal stop-dialog" role="dialog" aria-modal="true" aria-labelledby="sdTitle">
       <h2 id="sdTitle">${esc(title)}</h2>${text ? `<p class="muted">${esc(text)}</p>` : ''}
       ${note ? `<p class="stop-note small">${esc(note)}</p>` : ''}
-      <input class="t stop-time" value="${esc(value)}" inputmode="decimal" autocomplete="off" aria-label="Stopuur">
+      <input class="t stop-time" value="${esc(value)}" inputmode="decimal" autocomplete="off" aria-label="${esc(label)}">
       ${home && home !== value ? `<button type="button" class="secondary small stop-home" data-a="home">🏠 Uur thuis (${esc(home)})</button>` : ''}
       <div class="row modal-actions">${busy ? '<button class="secondary" data-a="busy">Nog bezig</button>' : '<button class="secondary" data-a="busy">Annuleren</button>'}
-        <button class="primary" data-a="ok">Bewaar</button></div></div>`;
+        <button class="primary" data-a="ok">${esc(okLabel)}</button></div></div>`;
     const inp = wrap.querySelector('input');
     const done = (v) => { wrap.remove(); resolve(v); };
     const ok = () => { const v = parseTime(inp.value); if (!v) { inp.classList.add('bad'); inp.focus(); return; } done(v); };
@@ -212,8 +212,8 @@ export function fillBadgeGaps(segs) {
 }
 
 /** Antwoordde de werknemer "Nee" op "Aan het werk?" */
-export const declinedAnswer = (raw) => (raw?.answers ?? []).filter((a) => a.kind === 'start' && a.answer).at(-1)?.answer.answer === 'nee'
-  ? (raw.answers ?? []).filter((a) => a.kind === 'start' && a.answer).at(-1) : null;
+const startAnswers = (raw) => (raw?.answers ?? []).filter((a) => a.kind === 'start' && ['ja', 'nee'].includes(a.answer?.answer));
+export const declinedAnswer = (raw) => (startAnswers(raw).at(-1)?.answer.answer === 'nee' ? startAnswers(raw).at(-1) : null);
 
 /** Huidige stand van een dag (bevestigd, aangepast of automatisch voorstel) */
 export function dayState(ctx, username, date, raw) {
@@ -679,9 +679,11 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   // voorstel van de app: tijden in blauw/schuin tot je ze aanpast
   const allAuto = !st.edited && st.status !== 'bevestigd';
   const dfltType = defaultWorkType(master);
+  // type werk dat bij het project ingevuld is = de standaard als dat project gekozen wordt
+  const projType = (pid) => (pid && master.projects.find((p) => p.id === pid)?.work_type) || null;
   let segs = st.segments.map((s) => ({
     ...s, candidates: s.candidates ?? [], ...(allAuto ? { auto: { start: true, end: true } } : {}),
-    ...(!readonly && WORKLIKE.has(s.kind) && !s.workType ? { workType: dfltType } : {}),
+    ...(!readonly && WORKLIKE.has(s.kind) && !s.workType ? { workType: projType(s.projectId) ?? dfltType } : {}),
   }));
   let material = st.material.map((m) => ({ ...m }));
   let dayNote = st.note ?? '';
@@ -1070,29 +1072,53 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
    * Nieuwe regel (werknemer): staat altijd apart. Vandaag begint ze nu en vul je de stop in als je
    * klaar bent (tik op Stop = het huidige uur); een andere dag sluit ze aan op de vorige regel.
    */
-  function addRow() {
+  /**
+   * Startuur vragen voor een nieuw blok of een nieuwe regel (op het kwartier). Voorstel = nu (vandaag)
+   * of aansluitend op het vorige blok. Een blok dat over dat uur loopt, stopt op dat uur.
+   * Geeft het tijdstip terug, of null bij Annuleren.
+   */
+  async function askStart(title, proposal, cut = true) {
+    const [dayStart, dayEnd] = dayRange(date);
+    const v = await stopDialog({ title, text: 'Vanaf welk uur? (afgerond op het kwartier)', value: localTime(proposal), busy: false, ok: 'Toevoegen', label: 'Startuur' });
+    if (!v) return null;
+    const ts = Math.max(dayStart, Math.min(quarter(localToTs(date, v)), dayEnd - 15 * MIN));
+    if (cut) for (const o of segs) {
+      if (o.start < ts && o.end > ts) { o.end = ts; delete o.openEnd; delete o.running; delete o.endOpen; if (o.auto) o.auto = { ...o.auto, end: false }; }
+    }
+    return ts;
+  }
+  /** Eerste blok dat na ts begint (het nieuwe blok mag daar niet over lopen) */
+  const nextAfter = (ts) => segs.filter((o) => o.start >= ts).sort((x, y) => x.start - y.start)[0] ?? null;
+
+  async function addRow() {
     const sorted = [...segs].filter((x) => x.kind !== 'pauze').sort((a, b) => a.start - b.start);
     const last = sorted.at(-1);
-    const [dayStart, dayEnd] = dayRange(date);
+    const [, dayEnd] = dayRange(date);
     const isToday = date === today();
     const nowQ = isToday ? quarter(Date.now()) : null;
-    let start = isToday ? Math.max(nowQ, last?.end ?? 0) : last ? last.end : localToTs(date, '08:00');
-    start = Math.max(dayStart, Math.min(start, dayEnd - 15 * MIN));
-    const end = isToday ? Math.min(start + 15 * MIN, dayEnd - MIN) : Math.min(start + 4 * 60 * MIN, dayEnd - MIN);
-    const lastWork = [...sorted].reverse().find((x) => WORKLIKE.has(x.kind));
+    const proposal = isToday ? Math.max(nowQ, last?.end ?? 0) : last ? last.end : localToTs(date, '08:00');
+    const start = await askStart('Nieuwe regel', proposal);
+    if (start == null) return;
+    const next = nextAfter(start);
+    const limit = Math.min(next?.start ?? Infinity, dayEnd - MIN);
+    const open = isToday && !next;
+    const end = Math.max(start + MIN, Math.min(open ? start + 15 * MIN : start + 4 * 60 * MIN, limit));
+    const lastWork = [...sorted].reverse().find((x) => WORKLIKE.has(x.kind) && x.start < start) ?? [...sorted].reverse().find((x) => WORKLIKE.has(x.kind));
+    const pid = lastWork?.projectId ?? planned[0]?.projectId ?? null;
     segs.push({
       start, end, kind: lastWork?.kind ?? 'werk', candidates: [], siteId: null, row: uid(),
-      auto: { start: true, end: true }, ...(isToday ? { openEnd: true } : {}),
-      projectId: lastWork?.projectId ?? planned[0]?.projectId ?? null, workType: dfltType,
+      auto: { start: false, end: true }, ...(open ? { openEnd: true } : {}),
+      projectId: pid, workType: projType(pid) ?? lastWork?.workType ?? dfltType,
     });
     persistSegments(); draw();
-    const box = el.querySelector(`.blk[data-i="${segs.length - 1}"] input.t[data-f=${isToday ? 'start' : 'end'}]`);
+    const box = el.querySelector(`.blk[data-i="${segs.length - 1}"] input.t[data-f=${open ? 'start' : 'end'}]`);
     box?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    toast(isToday ? 'Nieuwe regel vanaf nu. Tik op Stop als je klaar bent.' : 'Nieuwe regel toegevoegd', 'ok');
+    if (!asAdmin) ctx.dayStarted?.(date);
+    toast(open ? 'Nieuwe regel toegevoegd. Tik op het einde als je klaar bent.' : 'Nieuwe regel toegevoegd', 'ok');
   }
 
-  /** Nieuw blok: vandaag vanaf nu (een gat met het vorige blok wordt pauze), anders aansluitend */
-  function addBlock(kindKey) {
+  /** Nieuw blok: eerst het startuur kiezen (vandaag: nu; anders aansluitend); een gat met het vorige blok wordt pauze (vandaag) */
+  async function addBlock(kindKey) {
     const sorted = [...segs].sort((a, b) => a.start - b.start);
     const last = sorted.at(-1);
     const [, dayEnd] = dayRange(date);
@@ -1111,26 +1137,39 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       toast('Pauze om 12:00 toegevoegd. Pas het uur aan als je op een ander moment pauze nam.', 'ok');
       return;
     }
-    // vandaag: het nieuwe blok begint nu (het einde vul je in als je klaar bent: tik op het vakje)
-    const nowQ = date === today() ? quarter(Date.now()) : null;
-    let start = last ? last.end : nowQ ?? localToTs(date, kindKey === 'verplaatsing' ? '07:30' : '08:00');
-    const later = nowQ != null && last && nowQ > last.end;
-    if (later) start = nowQ;
+    const isToday = date === today();
+    const nowQ = isToday ? quarter(Date.now()) : null;
+    let proposal = last ? last.end : nowQ ?? localToTs(date, kindKey === 'verplaatsing' ? '07:30' : '08:00');
+    if (nowQ != null && last && nowQ > last.end) proposal = nowQ;
+    const title = { verplaatsing: 'Nieuwe heenrit', terug: 'Nieuwe terugrit', werk: 'Nieuw blok: werk', atelier: 'Nieuw blok: atelier', pauze: 'Nieuwe pauze' }[kindKey] ?? 'Nieuw blok';
+    const lastEnd = last?.end ?? null;
+    // een pauze midden in een werkblok knipt dat blok in twee (zie fitPauses), andere blokken stoppen het vorige
+    const start = await askStart(title, proposal, kind !== 'pauze');
+    if (start == null) return;
     const workLike = (k) => k === 'werk' || k === 'atelier';
-    // enkel een pauze als er echt een gat is (vandaag: tussen het vorige blok en nu); anders sluit het nieuwe blok aan
-    if (later && kind !== 'pauze' && last.kind !== 'pauze') {
-      segs.push({ start: last.end, end: nowQ, kind: 'pauze', projectId: null, candidates: [], siteId: null, auto: { start: true, end: true } });
+    // vandaag: een echt gat tussen het vorige blok en het nieuwe wordt pauze (behalve bij een pauze)
+    if (isToday && last && lastEnd != null && start > lastEnd + MIN && kind !== 'pauze' && last.kind !== 'pauze' && start <= (nowQ ?? start)) {
+      segs.push({ start: lastEnd, end: start, kind: 'pauze', projectId: null, candidates: [], siteId: null, auto: { start: true, end: true } });
     }
-    const prevWork = [...sorted].reverse().find((s) => workLike(s.kind) && s.projectId);
-    const end = Math.min(start + dflt * MIN, dayEnd - MIN);
+    const prevWork = [...sorted].reverse().find((s) => workLike(s.kind) && s.projectId && s.start < start) ?? [...sorted].reverse().find((s) => workLike(s.kind) && s.projectId);
+    const next = kind === 'pauze' ? null : nextAfter(start);
+    const limit = Math.min(next?.start ?? Infinity, dayEnd - MIN);
+    // vandaag werk of atelier zonder blok erna: "bezig…" tot je stopt
+    const open = isToday && WORKLIKE.has(kind) && !next;
+    const end = Math.max(start + MIN, Math.min(open ? start + 15 * MIN : start + dflt * MIN, limit));
+    const pid = kind === 'pauze' ? null : prevWork?.projectId ?? planned[0]?.projectId ?? null;
     segs.push({
-      start, end, kind, candidates: [], siteId: null, auto: { start: true, end: true },
-      projectId: kind === 'pauze' ? null : prevWork?.projectId ?? planned[0]?.projectId ?? null,
-      workType: WORKLIKE.has(kind) ? [...sorted].reverse().find((s) => s.workType)?.workType ?? dfltType : null,
+      start, end, kind, candidates: [], siteId: null, auto: { start: false, end: true }, ...(open ? { openEnd: true } : {}),
+      projectId: pid,
+      workType: WORKLIKE.has(kind) ? projType(pid) ?? [...sorted].reverse().find((s) => s.workType)?.workType ?? dfltType : null,
     });
+    if (kind === 'pauze') fitPauses(segs);
     persistSegments(); draw();
-    const box = el.querySelector(`.blk[data-i="${segs.length - 1}"] input.t[data-f=end]`);
-    box?.focus(); box?.select();
+    if (!asAdmin && kind !== 'pauze') ctx.dayStarted?.(date);
+    if (!open) {
+      const box = el.querySelector(`.blk[data-i="${segs.length - 1}"] input.t[data-f=end]`);
+      box?.focus(); box?.select();
+    }
   }
 
   /** Hetzelfde materiaal staat bij elke regel van het project: de andere kopieën meteen gelijkzetten */
@@ -1304,6 +1343,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
           refreshMaster();
           if (p) {
             s.projectId = p.id;
+            if (p.work_type) for (const x of mem) if (x === s || WORKLIKE.has(x.kind)) x.workType = p.work_type;
             toast(`Project "${p.name}" aangemaakt`, 'ok');
             persistSegments();
           }
@@ -1313,6 +1353,8 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       } else if (f === 'projectId') {
         s.projectId = t.value || null;
         for (const x of mem) if (x.kind !== 'pauze') x.projectId = s.projectId;
+        const wt = projType(s.projectId);
+        if (wt) for (const x of mem) if (x === s || WORKLIKE.has(x.kind)) x.workType = wt;
         if (s.kind === 'werk' && s.projectId) {
           const sorted = [...segs].sort((a, b) => a.start - b.start);
           const k = sorted.indexOf(s);
@@ -1320,7 +1362,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
         }
       } else if (f === 'kind') {
         s.kind = t.value;
-        if (WORKLIKE.has(s.kind) && !s.workType) s.workType = dfltType;
+        if (WORKLIKE.has(s.kind) && !s.workType) s.workType = projType(s.projectId) ?? dfltType;
       }
       else s[f] = t.value;
       persistSegments();
@@ -1428,13 +1470,36 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       toast(`${gone.description || 'Materiaal'} gewist`, '', { label: 'Ongedaan maken', fn: () => { material.splice(i, 0, gone); persistMaterial(); draw(); } });
     }
   }
-  /** Urenregel weggeveegd: weg, met ongedaan maken */
-  function delRow(memStr) {
-    const mem = memStr.split(',').map(Number);
+  /**
+   * Blok of regel wissen (vegen of de knop), met ongedaan maken. Het gebruikte materiaal blijft standaard
+   * staan; was dit het laatste blok van dat project, dan eerst vragen of het materiaal mee weg mag
+   * ("Nee" gemarkeerd; naast het venster tikken = niets wissen).
+   */
+  async function delRow(memStr) {
+    const mem = String(memStr).split(',').map(Number);
+    const gone = segs.filter((_, k) => mem.includes(k));
+    const rest = segs.filter((_, k) => !mem.includes(k));
+    const pids = [...new Set(gone.filter((x) => WORKLIKE.has(x.kind) && x.projectId).map((x) => x.projectId))]
+      .filter((pid) => !rest.some((x) => WORKLIKE.has(x.kind) && x.projectId === pid));
+    const mats = material.filter((m) => m.projectId && pids.includes(m.projectId) && String(m.description ?? '').trim());
+    let dropMat = false;
+    if (mats.length) {
+      const names = pids.filter((pid) => mats.some((m) => m.projectId === pid)).map((pid) => projectLabel(master.projects.find((p) => p.id === pid), master) || 'dit project').join(', ');
+      const a = await choiceDialog({
+        title: 'Gebruikt materiaal ook wissen?',
+        text: `Dit was het laatste blok van ${names} vandaag. Er staat nog gebruikt materiaal bij (${mats.length} ${mats.length === 1 ? 'regel' : 'regels'}). Mag dat materiaal ook gewist worden?`,
+        buttons: [{ a: 'ja', label: 'Ja, ook wissen', cls: 'secondary' }, { a: 'nee', label: 'Nee, behouden', cls: 'primary' }],
+        focus: 'nee',
+      });
+      if (!a) { draw(); return; } // naast het venster getikt: niets wissen
+      dropMat = a === 'ja';
+    }
     const before = segs.map((x) => ({ ...x }));
-    segs = segs.filter((_, k) => !mem.includes(k));
+    const matBefore = material.map((m) => ({ ...m }));
+    segs = rest;
+    if (dropMat) { material = material.filter((m) => !mats.includes(m)); persistMaterial(); }
     persistSegments(); draw();
-    toast(merged ? 'Regel gewist' : 'Blok gewist', '', { label: 'Ongedaan maken', fn: () => { segs = before; persistSegments(); draw(); } });
+    toast(`${merged ? 'Regel' : 'Blok'} gewist${dropMat ? ' (met materiaal)' : ''}`, '', { label: 'Ongedaan maken', fn: () => { segs = before; if (dropMat) { material = matBefore; persistMaterial(); } persistSegments(); draw(); } });
   }
   if (readonly && !asAdmin) wireSwipe(el, (box) => { if (box.dataset.vanItem) removeVanItem(ctx, box.dataset.vanItem, username, () => draw()); });
   if (!readonly) wireSwipe(el, (box) => (box.dataset.vanItem ? removeVanItem(ctx, box.dataset.vanItem, username, () => draw()) : box.dataset.needKey ? deleteNeed(ctx, box, () => { draw(); loadChecks(); }) : box.dataset.usedId ? deleteUsed(ctx, box, () => draw()) : box.dataset.row != null ? delRow(box.dataset.row) : delMat(Number(box.dataset.m))));
@@ -1503,9 +1568,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       persistSegments(); draw();
     } else if (act === 'del-seg') {
       const b = e.target.closest('.blk');
-      const mem = (b.dataset.g || b.dataset.i).split(',').map(Number);
-      segs = segs.filter((_, k) => !mem.includes(k));
-      persistSegments(); draw();
+      delRow(b.dataset.g || b.dataset.i);
     } else if (act === 'reset') {
       // niets wissen: eigen blokken blijven, het voorstel vult aan (en neemt de juiste uren van badges/gsm over)
       segs = mergeProposal(clean(segs), st.auto ?? []);

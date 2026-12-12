@@ -54,14 +54,26 @@ const $nav = document.getElementById('nav');
   if (vv) {
     const kb = () => document.documentElement.style.setProperty('--kb', `${Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop))}px`);
     vv.addEventListener('resize', kb);
+    vv.addEventListener('resize', () => syncTyping());
     vv.addEventListener('scroll', kb);
   }
   // overal dezelfde toets op het toetsenbord: het blauwe vinkje ("klaar"), niet ↵ of ›
   const DONE_SEL = 'input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=button]):not([type=submit]):not([type=range]):not([type=color])';
   const markDone = (root) => { if (root.matches?.(DONE_SEL)) root.setAttribute('enterkeyhint', 'done'); root.querySelectorAll?.(DONE_SEL).forEach((i) => i.setAttribute('enterkeyhint', 'done')); };
   markDone(document.body);
-  new MutationObserver((list) => { for (const r of list) for (const n of r.addedNodes) if (n.nodeType === 1) markDone(n); }).observe(document.body, { childList: true, subtree: true });
-  document.addEventListener('focusout', () => setTimeout(() => { if (!typing(document.activeElement)) document.body.classList.remove('typing'); }, 60));
+  new MutationObserver((list) => {
+    for (const r of list) for (const n of r.addedNodes) if (n.nodeType === 1) markDone(n);
+    syncTyping();
+  }).observe(document.body, { childList: true, subtree: true });
+  document.addEventListener('focusout', () => setTimeout(syncTyping, 60));
+  // Wordt het veld waarin je stond vervangen (de dag wordt opnieuw getekend), dan meldt de iPhone geen
+  // "focusout": de balk bleef dan verborgen. Daarom ook nagaan bij elke wijziging van de pagina, als het
+  // toetsenbord dichtgaat (hierboven), bij tikken, scrollen en een ander scherm.
+  for (const t of ['touchstart', 'scroll']) window.addEventListener(t, () => syncTyping(), { passive: true, capture: true });
+  window.addEventListener('hashchange', () => syncTyping());
+  function syncTyping() {
+    if (document.body.classList.contains('typing') && !typing(document.activeElement)) document.body.classList.remove('typing');
+  }
 }
 
 const lsGet = (k, d = null) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -215,6 +227,15 @@ const ctx = {
     const s = device()?.session;
     if (s) postJson('/api/questions/day', { date, notWorked: !!on }, s).catch(() => {});
     rawCache.delete(date);
+  },
+  /** Zelf een blok of regel voor vandaag ingegeven: de server stuurt dan geen thuiswerkvraag meer (1× per dag) */
+  dayStarted: (date) => {
+    const s = device()?.session;
+    if (!s || date !== today()) return;
+    const key = 'enautec.started';
+    if (lsGet(key) === date) return;
+    lsSet(key, date);
+    postJson('/api/questions/day', { date, started: true }, s).catch(() => { lsSet(key, null); });
   },
   sessionsHtml: (list, opts) => sessionsHtml(list, opts),
   billingDrive: () => driveB,
@@ -1181,7 +1202,7 @@ async function viewQuestion(id) {
         rawCache.delete(q.date);
         pushPlaces();
         toast(q.kind === 'pauze' ? (body.answer === 'nee' ? 'Oké, geen pauze vandaag.' : 'Pauze gestart ☕') : q.kind === 'pauze_einde' ? 'Pauze gestopt, verder werken'
-          : body.answer === 'nee' ? 'Oké, vandaag wordt niets geregistreerd.' : 'Bewaard', 'ok');
+          : body.answer === 'nee' ? 'Oké, vandaag wordt niets geregistreerd.' : body.answer === 'later' ? 'Oké. Kom je ergens aan, dan volgt de gewone vraag.' : 'Bewaard', 'ok');
         location.hash = `#dag/${q.date}`;
       } catch (e) { toast(e.message, 'err'); }
     },
@@ -1199,9 +1220,10 @@ async function showOpenQuestions(date) {
     const list = await res.json();
     const box = $main.querySelector('#openQuestions');
     if (!box || !list.length) return;
-    const label = { start: ['Aan het werk?', 'Toegekomen om'], waar: ['Bij wie ben je?', 'Aangekomen om'], pauze: ['☕ Pauze?', 'Gevraagd om'], pauze_einde: ['☕ Pauze voorbij?', 'Gevraagd om'] };
-    box.innerHTML = list.map((q) => `<a class="q-banner" href="#vraag/${q.id}"><b>${label[q.kind]?.[0] ?? 'Vraag'}</b>
-      <span>${label[q.kind]?.[1] ?? ''} ${esc(fmtClock(q.ts))} · tik om te antwoorden</span></a>`).join('');
+    const label = { start: ['Aan het werk?', 'Toegekomen om'], thuis: ['Aan het werk? (thuis)', 'Gevraagd om'], waar: ['Bij wie ben je?', 'Aangekomen om'], pauze: ['☕ Pauze?', 'Gevraagd om'], pauze_einde: ['☕ Pauze voorbij?', 'Gevraagd om'] };
+    const lab = (q) => label[q.kind === 'start' && q.siteType === 'thuis' ? 'thuis' : q.kind];
+    box.innerHTML = list.map((q) => `<a class="q-banner" href="#vraag/${q.id}"><b>${lab(q)?.[0] ?? 'Vraag'}</b>
+      <span>${lab(q)?.[1] ?? ''} ${esc(fmtClock(q.ts))} · tik om te antwoorden</span></a>`).join('');
   } catch { /* offline */ }
 }
 
