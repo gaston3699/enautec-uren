@@ -321,7 +321,7 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       const line = parseNeedLine(v);
       const files = [...(f.querySelector('input[type=file]')?.files ?? [])];
       let photos = [];
-      if (files.length) { toast('Foto\'s opslaan…'); try { photos = await uploadPhotos(ctx, files, me, 'mat'); } catch (err) { toast(err.message, 'err'); } }
+      if (files.length) { toast('Foto\'s opslaan…'); try { photos = await uploadPhotos(ctx, files, me, 'mat', pid); } catch (err) { toast(err.message, 'err'); } }
       const d = today(); const mo = d.slice(0, 7);
       ctx.store.change(PATHS.reg(mo, me), { username: me, month: mo, days: {} }, (reg) => {
         const day = reg.days[d] ?? { segments: [], material: [] };
@@ -480,7 +480,7 @@ export function wireProjectPanel(el, ctx, { redraw }) {
         const pid = t.closest('[data-project], [data-need-pid]')?.dataset.project ?? t.closest('[data-need-pid]')?.dataset.needPid;
         const k = t.closest('[data-key]').dataset.key;
         toast('Foto\'s opslaan…');
-        const names = await uploadPhotos(ctx, files, me, 'nodig');
+        const names = await uploadPhotos(ctx, files, me, 'nodig', pid);
         ctx.store.change(PATHS.planning, { items: [] }, (pl) => {
           const lines = projectNeedLines(pl, pid, { from: today() }).map((l) => (needKey(l.description) === k ? { ...l, photos: [...(l.photos ?? []), ...names] } : l));
           setProjectNeed(pl, pid, lines);
@@ -491,7 +491,7 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       if (a === 'proj-photo') {
         const pid = t.closest('[data-project]')?.dataset.project;
         toast('Foto\'s opslaan…');
-        const names = await uploadPhotos(ctx, files, me, 'project');
+        const names = await uploadPhotos(ctx, files, me, 'project', pid);
         ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { const p = mm.projects.find((x) => x.id === pid); if (p) { p.photos = [...(p.photos ?? []), ...names]; p.updated = Date.now(); } });
         toast(`${names.length} foto${names.length === 1 ? '' : '\'s'} toegevoegd`, 'ok');
         return redraw();

@@ -1,7 +1,7 @@
 // Pushmeldingen in de app: inschrijven, en het vraagscherm ("Aan het werk?", "Bij wie ben je?").
 import { PATHS, EMPTY_MASTER } from './store.js';
 import { distance } from './geo.js';
-import { localTime, localToTs, today } from './time.js';
+import { localTime, localToTs, today, projectNumber } from './time.js';
 import { parseTime } from './periods.js';
 import { esc, uid, alive, byName, toast, projectLabel, info } from './ui.js';
 import { confirmDialog } from './update.js';
@@ -68,7 +68,7 @@ export async function syncPlaces(master, server, headers) {
   const data = {
     sites: alive(master.sites).map(({ id, type, name, address, lat, lon, radius_m, customer_id, employee_id, active }) => ({ id, type, name, address, lat, lon, radius_m, customer_id, employee_id, active })),
     customers: alive(master.customers).map(({ id, name }) => ({ id, name })),
-    projects: alive(master.projects).map(({ id, code, name, customer_id, site_id, active }) => ({ id, code, name, customer_id, site_id, active })),
+    projects: alive(master.projects).map((p) => ({ id: p.id, code: p.code, number: projectNumber(p), name: p.name, customer_id: p.customer_id, site_id: p.site_id, active: p.active })),
   };
   const body = JSON.stringify(data);
   let h = 0;

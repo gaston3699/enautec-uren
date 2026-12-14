@@ -1634,6 +1634,8 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
         log: [...st.log, { ts: Date.now(), by: me.username ?? (asAdmin ? 'beheerder' : username), action: editingConfirmed ? 'aangepast na bevestiging' : 'bevestigd', changes }].slice(-30),
       });
       toast(`Dag bevestigd: ${fmtDate(date)}`, 'ok');
+      // urenlijst naar de OneDrive van het bedrijf (via de server; lukt het niet, dan later opnieuw)
+      ctx.dayConfirmed?.({ username, date, segments: finalSegs, material, note: dayNote, asOther: asAdmin && username !== ctx.me?.()?.username });
       renderDay(el, { ctx, username, date, raw, asAdmin, rawError });
       if (!asAdmin) ctx.afterConfirm?.(date);
     } else if (act === 'reopen') {

@@ -224,7 +224,7 @@ export class Admin {
     const fn = {
       overzicht: this.overview, nieuw: this.review, badges: this.badgesView, planning: this.planning, toestellen: this.devices,
       leveranciers: (v) => this.badgeGroupView(v, 'leverancier'), andere: (v) => this.badgeGroupView(v, 'andere'), export: this.exportView, instellingen: this.settings,
-      tarieven: (v) => tariffsView(v, this.ctx), prijzen: (v) => pricesView(v, this.ctx), mappen: (v) => foldersView(v, this.ctx),
+      tarieven: (v) => tariffsView(v, this.ctx), prijzen: (v) => pricesView(v, this.ctx), mappen: (v) => foldersView(v, this.ctx, { loadRegs: (from, to) => this.loadRegs(from, to) }),
       bijlage: (v) => invoiceView(v, this.ctx, { loadRegs: (from, to) => this.loadRegs(from, to) }),
       tefactureren: (v) => toInvoiceView(v, this.ctx, { loadRegs: (from, to) => this.loadRegs(from, to) }),
       offertes: (v) => offersView(v, this.ctx, subId),
@@ -1584,7 +1584,7 @@ export class Admin {
         ], { header: 'Personeel' })}
         ${iosGroup([
           iosRow({ icon: '💶', color: '#34c759', label: 'Tarieven', href: '#beheer/tarieven' }),
-          iosRow({ icon: '📁', color: '#0078d4', label: 'OneDrive-mappen', sub: 'facturen, offertes, prijzen', href: '#beheer/mappen' }),
+          iosRow({ icon: '📁', color: '#0078d4', label: 'OneDrive-mappen', sub: 'facturen, offertes, prijzen, projecten, urenlijsten', href: '#beheer/mappen' }),
         ], { header: 'Facturatie' })}
         ${iosGroup([
           google ? iosRow({ icon: '☁', color: '#34c759', label: 'Google Drive', value: esc(gs?.A?.email ?? (gs ? 'niet gekoppeld' : '')), act: 'page:google' }) : '',

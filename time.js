@@ -44,3 +44,15 @@ export function datesBetween(from, to) {
   for (let d = from; d <= to; d = shiftDate(d, 1)) out.push(d);
   return out;
 }
+
+/**
+ * Projectnummer: datum en uur van het aanmaken, JJJJMMDD_UUMM (bv. 20261214_1943).
+ * Nieuwe projecten bewaren het nummer; oudere krijgen het uit created_at of uit het id (begint met de tijd).
+ */
+export function projectNumber(p) {
+  if (p?.number) return String(p.number);
+  let ts = Number(p?.created_at) || 0;
+  if (!ts) { const n = parseInt(String(p?.id ?? '').slice(0, 8), 36); if (n > 1.5e12 && n < 4e12) ts = n; }
+  if (!ts) return '';
+  return `${localDate(ts).replace(/-/g, '')}_${localTime(ts).replace(':', '')}`;
+}

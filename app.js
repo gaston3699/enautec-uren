@@ -1,6 +1,8 @@
 // Enautec Uren – hoofdmodule: opstarten, aanmelden, navigatie en de schermen voor de werknemer.
 import { APP_VERSION, SERVER_URL } from './config.js';
 import { TestDrive } from './drive.js';
+import { projectFiles } from './projfiles.js';
+import { todoItems } from './todo.js';
 import { GoogleDrive } from './gdrive.js';
 import { ServerDrive, TestOfficeDrive } from './msdrive.js';
 import { Store, PATHS, EMPTY_MASTER } from './store.js';
@@ -316,7 +318,7 @@ const ctx = {
       if (!msFoldersMemo || Date.now() - msFoldersMemo.at > 60000) msFoldersMemo = { at: Date.now(), p: serverAdmin('/api/admin/ms/folders').catch((e) => { msFoldersMemo = null; throw e; }) };
       return msFoldersMemo.p;
     }
-    try { return { facturen: '', offertes: '', prijzen: '', ...JSON.parse(localStorage.getItem('enautec.testMsFolders') || '{}') }; } catch { return { facturen: '', offertes: '', prijzen: '' }; }
+    try { return { facturen: '', offertes: '', prijzen: '', projecten: '', urenlijsten: '', ...JSON.parse(localStorage.getItem('enautec.testMsFolders') || '{}') }; } catch { return { facturen: '', offertes: '', prijzen: '', projecten: '', urenlijsten: '' }; }
   },
   saveMsFolders: async (f) => {
     if (!TEST) { msFoldersMemo = null; return serverAdmin('/api/admin/ms/folders', { method: 'PUT', body: JSON.stringify(f) }); }
@@ -331,6 +333,18 @@ const ctx = {
     if (TEST) { localStorage.removeItem(BILLING_TEST); driveB = null; }
   },
 };
+// projectmappen op OneDrive: foto's, ToDo en bevestigde dagen doorsturen naar de server
+const pfiles = projectFiles({
+  serverUrl, store, test: TEST,
+  headers: () => (device()?.session ? { Authorization: `Bearer ${device().session}` } : adminHeaders()),
+  master: () => ctx.master(),
+  todos: () => todoItems(ctx),
+});
+Object.assign(ctx, {
+  projectPhoto: (name, blob, projectId, kind) => pfiles.photo(name, blob, projectId, kind).catch(() => {}),
+  dayConfirmed: (d) => pfiles.day(d).catch(() => {}),
+  filesBackfill: (o) => pfiles.backfill(o),
+});
 const admin = new Admin(ctx);
 
 // ---------- Ruwe gegevens van de server ----------
@@ -399,7 +413,7 @@ function myPaths(date = today()) {
   }
   return paths;
 }
-const syncNow = () => store.sync(myPaths(currentDate())).then((r) => { pushPlaces(); return r; });
+const syncNow = () => store.sync(myPaths(currentDate())).then((r) => { pushPlaces(); setTimeout(() => { pfiles.todos().catch(() => {}); pfiles.retry().catch(() => {}); }, 4000); return r; });
 
 /** Zones/klanten/projecten naar de server (voor het herkennen van aankomsten) */
 function pushPlaces() {
@@ -419,6 +433,12 @@ navigator.serviceWorker?.addEventListener('message', (e) => {
 
 // stamgegevens gewijzigd (hier of elders) → zones ook naar de server
 let placesTimer = null;
+let todoTimer = null;
+store.onChange((path) => {
+  if (path !== PATHS.todos) return;
+  clearTimeout(todoTimer);
+  todoTimer = setTimeout(() => pfiles.todos().catch(() => {}), 5000);
+});
 store.onChange((path) => {
   if (path !== PATHS.master && path !== PATHS.planning) return;
   clearTimeout(placesTimer);

@@ -73,7 +73,7 @@ async function shrink(file) {
 }
 
 /** Foto's uploaden naar de opslag (map todo-fotos); geeft [{ name, by, at }] terug */
-export async function uploadPhotos(ctx, files, by, prefix = 'p') {
+export async function uploadPhotos(ctx, files, by, prefix = 'p', projectId = null) {
   const drive = ctx.store.drive;
   if (!drive?.upload) throw new Error('Foto\'s bewaren kan enkel met verbinding met de opslag.');
   const names = [];
@@ -83,6 +83,8 @@ export async function uploadPhotos(ctx, files, by, prefix = 'p') {
     const name = `${prefix}-${uid()}.jpg`;
     await drive.upload(PATHS.todoPhoto(name), blob, 'image/jpeg');
     names.push({ name, by, at: Date.now() });
+    // kopie in de projectmap op OneDrive (materiaal apart)
+    if (projectId) ctx.projectPhoto?.(name, blob, projectId, prefix === 'mat' ? 'mat' : 'foto');
   }
   return names;
 }
@@ -92,12 +94,14 @@ async function addPhotos(ctx, itemId, files, by) {
   const drive = ctx.store.drive;
   if (!drive?.upload) throw new Error('Foto\'s bewaren kan enkel met verbinding met de opslag.');
   const names = [];
+  const projectId = todoItems(ctx).find((x) => x.id === itemId)?.projectId ?? null;
   for (const f of files) {
     if (!f.type.startsWith('image/')) continue;
     const blob = await shrink(f);
     const name = `${itemId}-${uid()}.jpg`;
     await drive.upload(PATHS.todoPhoto(name), blob, 'image/jpeg');
     names.push({ name, by, at: Date.now() });
+    if (projectId) ctx.projectPhoto?.(name, blob, projectId, 'foto');
   }
   if (names.length) {
     change(ctx, (doc) => {

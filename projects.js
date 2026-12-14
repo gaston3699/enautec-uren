@@ -1,6 +1,7 @@
 // Soorten werk en "nieuw project" (overal bruikbaar: tijdsblok, atelier, verplaatsing, pushmelding).
 import { PATHS, EMPTY_MASTER } from './store.js';
 import { esc, uid, alive, byName, info } from './ui.js';
+import { projectNumber } from './time.js';
 
 /** Standaard soorten werk (de beheerder kan ze aanpassen bij Beheer → Soorten werk) */
 export const DEFAULT_WORK_TYPES = [
@@ -15,7 +16,7 @@ export const LOAD_WORK_TYPE = { id: 'laden', name: 'Laden/lossen' };
 export const SHORT_ATELIER_MIN = 60;
 
 /** Alle soorten (ook verwijderde); "Laden/lossen" wordt aangevuld zolang de beheerder ze niet zelf heeft */
-const allWorkTypes = (master) => {
+export const allWorkTypes = (master) => {
   const list = Array.isArray(master.workTypes) && master.workTypes.length ? master.workTypes : DEFAULT_WORK_TYPES;
   return list.some((w) => w.id === LOAD_WORK_TYPE.id) ? list : [...list, LOAD_WORK_TYPE];
 };
@@ -94,7 +95,7 @@ export function createCustomer(ctx, name) {
  */
 export function createProject(ctx, { name, customerId = null, siteId = null, code = '', workType = null, stage = null, billing = null }) {
   const p = {
-    id: uid(), name: name.trim(), code: code.trim(), customer_id: customerId || null, site_id: siteId || null, work_type: workType || null,
+    id: uid(), number: projectNumber({ created_at: Date.now() }), name: name.trim(), code: code.trim(), customer_id: customerId || null, site_id: siteId || null, work_type: workType || null,
     active: true, ...(needsConfirm(ctx) ? { pending: true } : {}), created_by: creator(ctx), created_at: Date.now(), updated: Date.now(),
     // stage 'offerte' = nog een offerte (tabblad Projecten → Offerte); billing = 'regie' of 'offerte'
     ...(stage ? { stage } : {}), ...(billing ? { billing } : {}),
@@ -189,6 +190,7 @@ export function editProjectDialog(ctx, projectId) {
         ${offer ? '' : `<div class="seg-ctl np-billing" role="group" aria-label="Regie of op offerte"><button type="button" class="${p.billing !== 'offerte' ? 'on' : ''}" data-billing="regie">In regie</button><button type="button" class="${p.billing === 'offerte' ? 'on' : ''}" data-billing="offerte">Op offerte</button></div>
         <label><span>Projectcode (mag leeg)</span><input name="code" value="${esc(p.code ?? '')}" autocomplete="off"></label>`}
       </div>
+      ${offer || !projectNumber(p) ? '' : `<p class="muted small">Projectnummer: <b>${esc(projectNumber(p))}</b> (map op OneDrive)</p>`}
       <div class="row modal-actions"><button type="button" class="secondary" data-a="cancel">Annuleren</button><button class="primary">Bewaren</button></div>
     </form>`;
     const form = wrap.querySelector('form');

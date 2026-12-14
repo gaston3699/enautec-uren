@@ -6,6 +6,7 @@ import { confirmDialog } from './update.js';
 import { readTable } from './xlsx.js';
 import { workTypesOf, workTypeNoProject } from './projects.js';
 import { ConflictError } from './drive.js';
+import { today } from './time.js';
 
 export const SUPPLIERS = [{ id: 'cebeo', name: 'Cebeo' }, { id: 'ats', name: 'ATS' }];
 export const OWN = { id: 'eigen', name: 'Eigen artikels' };
@@ -752,7 +753,7 @@ async function importFlow(box, book, file, supplierId, supplierName, done) {
 }
 
 /** Beheer → Instellingen → OneDrive-mappen: facturen (per jaar/kwartaal), offertes, prijzen en tarieven */
-export async function foldersView(view, ctx) {
+export async function foldersView(view, ctx, { loadRegs } = {}) {
   const drive = ctx.officeDrive?.();
   if (!drive) { view.innerHTML = '<section class="card"><p class="warn-text">Dit toestel heeft geen beheerrechten op de server.</p></section>'; return; }
   view.innerHTML = '<p class="muted">Laden…</p>';
@@ -762,6 +763,8 @@ export async function foldersView(view, ctx) {
     ['facturen', '🧾 Facturen', 'De factuurbijlagen. De app maakt zelf een map per jaar met daarin Q1 tot Q4, volgens de factuurdatum.'],
     ['offertes', '📄 Offertes', 'Offertes en de nacalculatie van projecten op offerte.'],
     ['prijzen', '🏷 Prijzen en tarieven', 'Prijslijsten, marges en tarieven. Enkel voor het beheer.'],
+    ['projecten', '🏗 Projecten', 'Per klant een map, daarin per project een map "projectnummer naam" met ToDo.html, Urenlijst.html, Foto\'s en Foto\'s materiaal. Afgesloten projecten schuiven naar _Afgewerkt. Bovenaan Overzicht projecten.html. De server werkt dit om de 5 minuten bij.'],
+    ['urenlijsten', '🕒 Urenlijsten', 'Per bevestigde dag een urenlijst per werknemer, in een map per jaar en maand. Leeg laten = de map _Urenlijsten in de map Projecten.'],
   ];
   // per gekozen map: bestaat ze, en het webadres (Openen in OneDrive); meteen ook welk account gekoppeld is
   const infos = Object.fromEntries(await Promise.all(kinds.map(async ([k]) => [k, folders[k] ? await drive.browse(folders[k]).catch(() => null) : null])));
@@ -769,7 +772,25 @@ export async function foldersView(view, ctx) {
   view.innerHTML = `<section class="card"><p class="muted">Kies per soort een map op ${account ? `de OneDrive van <b>${esc(account)}</b>` : 'de gekoppelde OneDrive'}, onder <b>Mijn bestanden</b>. Werknemers hebben hier nooit toegang toe.</p>
     <ul class="pl-list">${kinds.map(([k, l, help]) => `<li><b>${l}</b>${info(help)}<span class="muted small">${folders[k] ? `${pathLabel(folders[k])}${infos[k]?.missing ? ' <span class="warn-text">(bestaat niet meer)</span>' : ''}${infos[k]?.webUrl ? ` · <a href="${esc(infos[k].webUrl)}" target="_blank" rel="noopener">Openen in OneDrive ↗</a>` : ''}` : 'nog niet gekozen'}</span>
       <button type="button" class="btn secondary small" data-pick="${k}">${folders[k] ? 'Wijzigen' : 'Kiezen…'}</button></li>`).join('')}</ul>
-    ${folders.facturen ? `<p class="muted small">Voorbeeld: een factuur van 15 november 2026 komt in <code>${esc(folders.facturen)}/2026/Q4</code>.</p>` : ''}</section>`;
+    ${folders.facturen ? `<p class="muted small">Voorbeeld: een factuur van 15 november 2026 komt in <code>${esc(folders.facturen)}/2026/Q4</code>.</p>` : ''}</section>
+    ${folders.projecten && ctx.filesBackfill ? `<section class="card"><h2>Bestaande gegevens naar de projectmappen</h2>
+      <p class="muted">Nieuwe foto's, ToDo's en bevestigde dagen gaan vanzelf naar OneDrive. Wat er al was, zet je hier één keer mee in: alle foto's en ToDo's, en de bevestigde dagen vanaf de gekozen datum.</p>
+      <div class="row"><label><span>Urenlijsten vanaf</span><input type="date" name="bfFrom" value="${today().slice(0, 7)}-01"></label>
+      <button type="button" class="secondary" data-act="backfill">Nu doorzetten</button></div><div id="bfOut"></div></section>` : ''}`;
+  view.querySelector('[data-act=backfill]')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const out = view.querySelector('#bfOut');
+    const from = view.querySelector('[name=bfFrom]').value || today();
+    btn.disabled = true;
+    try {
+      out.innerHTML = '<p class="muted">Bevestigde dagen ophalen…</p>';
+      const regs = loadRegs ? await loadRegs(from, today()) : [];
+      const sel = regs.map((r) => ({ ...r, days: Object.fromEntries(Object.entries(r.days ?? {}).filter(([d]) => d >= from)) }));
+      const r = await ctx.filesBackfill({ regs: sel, progress: (t) => { out.innerHTML = `<p class="muted">${esc(t)}</p>`; } });
+      out.innerHTML = `<p class="ok-text">✔ ${r.photos} foto's en ${r.days} urenlijst(en) doorgezet${r.fail ? `; ${r.fail} lukten niet (probeer later opnieuw)` : ''}. De server werkt de mappen en het overzicht verder bij.</p>`;
+    } catch (err) { out.innerHTML = `<div class="error">${esc(err.message)}</div>`; }
+    btn.disabled = false;
+  });
   view.querySelectorAll('[data-pick]').forEach((b) => b.onclick = async () => {
     const k = b.dataset.pick;
     const path = await pickFolder(drive, folders[k] || '', kinds.find((x) => x[0] === k)[1]);
