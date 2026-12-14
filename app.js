@@ -1,7 +1,6 @@
 // Enautec Uren – hoofdmodule: opstarten, aanmelden, navigatie en de schermen voor de werknemer.
-import { MS_CLIENT_ID, APP_VERSION, STORAGE, SERVER_URL } from './config.js';
-import * as auth from './auth.js';
-import { OneDrive, TestDrive } from './drive.js';
+import { APP_VERSION, SERVER_URL } from './config.js';
+import { TestDrive } from './drive.js';
 import { GoogleDrive } from './gdrive.js';
 import { ServerDrive, TestOfficeDrive } from './msdrive.js';
 import { Store, PATHS, EMPTY_MASTER } from './store.js';
@@ -27,8 +26,9 @@ const TEST = LOCAL && localStorage.getItem('enautec.test') === '1';
 /** Demo: artikellijst zonder prijzen in de browser (op de server: tabel catalog) */
 const testCatalog = () => { try { return JSON.parse(localStorage.getItem('enautec.testCatalog') || '{}'); } catch { return {}; } };
 
-const GOOGLE = STORAGE === 'google';
-const STORE_NAME = TEST ? 'testopslag' : GOOGLE ? 'Google Drive' : 'OneDrive';
+// opslag: Google Drive (via de verzamelserver); de OneDrive van het bedrijf enkel voor het beheer (facturatie)
+const GOOGLE = true;
+const STORE_NAME = TEST ? 'testopslag' : 'Google Drive';
 
 const DEVICE = 'enautec.device';
 const ADMIN_KEY = 'enautec.adminKey';
@@ -100,7 +100,7 @@ const ME = 'enautec.me';
 /** Is de gekoppelde werknemer op dit toestel ook beheerder? (bijgehouden door de server) */
 const isAdminEmployee = () => { const me = lsGet(ME); return !!(me?.isAdmin && me.username === device()?.username); };
 /** Mag dit toestel het beheer openen: beheersleutel, beheerder-werknemer, of testmodus */
-const canAdmin = () => TEST || STORAGE !== 'google' || !!adminKey() || isAdminEmployee();
+const canAdmin = () => TEST || !!adminKey() || isAdminEmployee();
 /** Headers voor beheerverzoeken aan de server */
 function adminHeaders() {
   if (adminKey()) return { 'X-Admin-Key': adminKey() };
@@ -130,13 +130,11 @@ const hasGoogleAccess = () => !!serverUrl() && !!(device()?.session || adminKey(
 
 function makeDriveA() {
   if (TEST) return new TestDrive('A');
-  if (GOOGLE) return hasGoogleAccess() ? new GoogleDrive('A', googleTokens('A')) : null;
-  return auth.account('A') ? new OneDrive('A') : null;
+  return hasGoogleAccess() ? new GoogleDrive('A', googleTokens('A')) : null;
 }
 function makeDriveB() {
   if (TEST) return localStorage.getItem(BILLING_TEST) ? new TestDrive('B') : null;
-  if (GOOGLE) return serverUrl() && adminHeaders() ? new GoogleDrive('B', googleTokens('B')) : null;
-  return auth.account('B') ? new OneDrive('B') : null;
+  return serverUrl() && adminHeaders() ? new GoogleDrive('B', googleTokens('B')) : null;
 }
 let driveA = makeDriveA();
 let driveB = makeDriveB();
@@ -177,7 +175,7 @@ async function serverAdmin(path, opts = {}) {
 
 const ctx = {
   store,
-  storage: TEST ? 'test' : STORAGE,
+  storage: TEST ? 'test' : 'google',
   storeName: STORE_NAME,
   master: () => ({ ...EMPTY_MASTER(), ...store.get(PATHS.master, EMPTY_MASTER()) }),
   planning: () => store.get(PATHS.planning, { items: [] }),
@@ -271,6 +269,7 @@ const ctx = {
   },
   /** OneDrive-koppeling (Microsoft 365) op de verzamelserver: status, koppelen, testen, ontkoppelen */
   msStatus: () => serverAdmin('/api/admin/ms/status'),
+  refreshNav: () => { if (location.hash.startsWith('#beheer') && admin.tab) setNav('beheer:' + admin.groupOf(admin.tab)); },
   connectMs: async () => {
     const { url } = await serverAdmin('/api/admin/ms/start', { method: 'POST', body: JSON.stringify({ returnTo: location.origin + location.pathname }) });
     location.assign(url);
@@ -327,13 +326,9 @@ const ctx = {
   },
   saveMsConfig: (cfg) => serverAdmin('/api/admin/ms/config', { method: 'PUT', body: JSON.stringify(cfg) }),
   disconnectMs: () => serverAdmin('/api/admin/ms', { method: 'DELETE' }),
-  loginBilling: () => {
-    if (TEST || GOOGLE) return ctx.connectGoogle('B');
-    auth.login('B');
-  },
+  loginBilling: () => ctx.connectGoogle('B'),
   logoutBilling: () => {
     if (TEST) { localStorage.removeItem(BILLING_TEST); driveB = null; }
-    else if (!GOOGLE) { auth.logout('B'); driveB = null; }
   },
 };
 const admin = new Admin(ctx);
@@ -656,17 +651,7 @@ function viewWelcome(message = '') {
   setNav('');
   $nav.hidden = true;
   showStatus('local');
-  if (GOOGLE || TEST) return viewLogin(message);
-  $main.innerHTML = `<section class="card welcome">
-    <img src="logo.svg" alt="Enautec – Automatisatie &amp; elektrotechnieken" class="welcome-logo">
-    <h1>Urenregistratie</h1>
-    <p>Meld je aan met het <b>gedeelde Microsoft-account van Enautec</b>. Je uren, planning en materiaal worden in OneDrive bewaard.</p>
-    ${message ? `<div class="error">${esc(message)}</div>` : ''}
-    ${MS_CLIENT_ID ? `<button class="primary big" data-act="login">Aanmelden met Microsoft</button>${info('Vink bij Microsoft "Aangemeld blijven" aan, dan hoef je dit niet opnieuw te doen.')}`
-      : '<div class="notice">De app is nog niet gekoppeld aan Microsoft. Beheerder: vul MS_CLIENT_ID in (zie HANDLEIDING.md).</div>'}
-    ${LOCAL ? '<p><a href="?test=1">Testmodus starten (zonder Microsoft)</a></p>' : ''}
-  </section>`;
-  $main.querySelector('[data-act=login]')?.addEventListener('click', () => auth.login('A'));
+  return viewLogin(message);
 }
 
 /** Beschrijving van dit toestel voor de lijst "aangemelde toestellen", bv. "iPhone · Safari (app)" */
@@ -1580,13 +1565,6 @@ async function start() {
   if (device() && !/^#(google|koppel)=/.test(location.hash) && !/^#(dag|agenda|planning|overzicht|todo|meer|vraag|owntracks)/.test(location.hash)) {
     history.replaceState(null, '', `${location.pathname}${location.search}#dag`);
   }
-  let r = null;
-  if (!GOOGLE && !TEST) {
-    r = await auth.handleRedirect();
-    if (r?.ok && r.slot === 'A') { driveA = new OneDrive('A'); store.drive = driveA; }
-    if (r?.ok && r.slot === 'B') { driveB = new OneDrive('B'); toast('Verbonden met OneDrive facturatie', 'ok'); }
-    if (r && !r.ok && !r.silent) toast(r.error, 'err');
-  }
 
   // Terug van Google na koppelen: #google=ok|fout&slot=A&msg=…
   const gm = location.hash.match(/^#google=(ok|fout)&slot=([AB])(?:&msg=(.*))?$/);
@@ -1615,12 +1593,7 @@ async function start() {
   // Toestel van vóór het aanmelden met wachtwoord, of niet aangemeld → aanmeldscherm
   if (GOOGLE && !device()?.session && device()?.token) { viewLogin(); return; }
 
-  if (!GOOGLE && driveA && !TEST && auth.needsInteractive('A')) {
-    if (r?.silent && !r.ok) showStatus('login');
-    else if (await auth.trySilentRenew('A')) return; // pagina gaat even naar Microsoft
-  }
-
-  if (!driveA) { viewWelcome(r && !r.ok && r.slot === 'A' ? r.error : ''); return; }
+  if (!driveA) { viewWelcome(); return; }
 
   // Beheerder zonder werknemerskoppeling: eerst Google Drive koppelen als dat nog niet gebeurd is
   if (GOOGLE && !TEST && !device()?.session) {
@@ -1664,8 +1637,7 @@ async function start() {
   window.addEventListener('online', netNote);
   window.addEventListener('offline', netNote);
   $status.onclick = () => {
-    if (store.status === 'login' && !GOOGLE) auth.login('A');
-    else if (store.status === 'login') toast(store.lastError || 'Google Drive is niet gekoppeld. Vraag het aan de beheerder.', 'err');
+    if (store.status === 'login') toast(store.lastError || 'Google Drive is niet gekoppeld. Vraag het aan de beheerder.', 'err');
     else syncNow();
   };
 }

@@ -1,4 +1,4 @@
-// Opslag in Google Drive (zelfde werking als OneDrive in drive.js: bestanden op pad).
+// Opslag in Google Drive (bestanden op pad, zoals de testversie in drive.js).
 // De app ziet enkel de bestanden die ze zelf aanmaakte (toegang "drive.file").
 // Het toegangstoken komt van de verzamelserver (Cloudflare Worker), die de koppeling bewaart.
 import { ConflictError } from './drive.js';

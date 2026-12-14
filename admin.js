@@ -181,7 +181,24 @@ export class Admin {
   /** Rode bolletjes: wat nog bevestigd moet worden per groep */
   counts() {
     // nieuwe klanten en projecten staan nu bij Projecten (niet meer bij Instellingen)
-    return { projecten: todoToConfirm(this.ctx) + this.pendingCount(), instellingen: 0 };
+    return { projecten: todoToConfirm(this.ctx) + this.pendingCount(), instellingen: this.msAlert?.level === 'err' ? 1 : 0 };
+  }
+
+  /** Waarschuwing van OneDrive (koppeling weg, geheim vervalt) ophalen; ververst de bolletjes */
+  async loadMsAlert() {
+    if (this.ctx.storage === 'test' || !this.ctx.msStatus) return null;
+    try {
+      const ms = await this.ctx.msStatus();
+      this.msAlert = ms?.alert ?? null;
+      this.ctx.refreshNav?.();
+      return ms;
+    } catch { return null; }
+  }
+
+  /** Melding bovenaan (Instellingen, OneDrive, Facturatie) */
+  msAlertHtml() {
+    const a = this.msAlert;
+    return a ? `<div class="${a.level === 'err' ? 'error' : 'notice'} ms-alert">⚠ ${esc(a.text)} <a href="#beheer/instellingen" data-act="page:onedrive">Naar OneDrive</a></div>` : '';
   }
 
   render(el, tab = 'planning', subId = '') {
@@ -189,6 +206,11 @@ export class Admin {
     this.tab = tab;
     if (tab !== 'overzicht') clearInterval(this.ovTimer);
     if (tab !== 'instellingen') this.setPage = '';
+    // één keer per opstart: OneDrive-status (rood bolletje en melding bij een probleem)
+    if (!this.msChecked) {
+      this.msChecked = true;
+      this.loadMsAlert().then(() => { if (this.msAlert && this.tab === 'export' && this.el?.isConnected) this.render(this.el, 'export'); });
+    }
     const titles = { nieuw: 'Te bevestigen', customers: 'Klanten', projects: 'Projecten', sites: 'Locaties', workTypes: 'Soorten werk', articles: 'Artikels',
       employees: 'Werknemers', vans: 'Bestelwagens', leveranciers: 'Leveranciers', andere: 'Andere', badges: 'Badges', toestellen: 'Toestellen', export: 'Facturatie', tarieven: 'Tarieven', prijzen: 'Prijslijsten en marges', mappen: 'OneDrive-mappen', bijlage: 'Factuurbijlage', tefactureren: 'Te factureren', nacalculatie: 'Nacalculatie', offertes: 'Offertes' };
     // een lijst uit Instellingen: terugknop linksboven
@@ -1488,7 +1510,7 @@ export class Admin {
   // ---------- Facturatie ----------
   // (de export van alle uren naar één Excel-bestand is weg: er wordt altijd per project gefactureerd)
   async exportView(view) {
-    view.innerHTML = `${iosGroup([
+    view.innerHTML = `${this.msAlertHtml()}${iosGroup([
         iosRow({ icon: '⏳', color: '#ff9500', label: 'Te factureren', sub: 'projecten in regie met uren of materiaal na de laatste bijlage', href: '#beheer/tefactureren' }),
         iosRow({ icon: '🧾', color: '#ff3b30', label: 'Factuurbijlage maken', sub: 'projecten in regie · uren, verplaatsing en materiaal met prijzen', href: '#beheer/bijlage' }),
         iosRow({ icon: '📊', color: '#5856d6', label: 'Nacalculatie', sub: 'projecten op offerte · regie tegenover offertebedrag', href: '#beheer/nacalculatie' }),
@@ -1497,6 +1519,7 @@ export class Admin {
         iosRow({ icon: '🏷', color: '#ff9500', label: 'Prijslijsten en marges', sub: 'Cebeo, Loxone, … · alle artikels, marge per artikel', href: '#beheer/prijzen' }),
         iosRow({ icon: '💶', color: '#34c759', label: 'Tarieven', sub: 'uurtarieven, verplaatsing, km, standaardmarge', href: '#beheer/tarieven' }),
       ], { header: 'Prijzen (enkel beheer)' })}`;
+    view.querySelector('.ms-alert a')?.addEventListener('click', () => { this.setPage = 'onedrive'; });
   }
 
   /** Alle registratiebestanden van de maanden in een periode ophalen */
@@ -1530,7 +1553,9 @@ export class Admin {
     if (google) { try { gs = await this.ctx.googleStatus(); } catch (e) { gsErr = e.message; } }
     let ms = null;
     let msErr = '';
-    if (this.ctx.storage !== 'test') { try { ms = await this.ctx.msStatus(); } catch (e) { msErr = e.message; } }
+    if (this.ctx.storage !== 'test') {
+      try { ms = await this.ctx.msStatus(); const had = this.msAlert; this.msAlert = ms?.alert ?? null; if (JSON.stringify(had) !== JSON.stringify(this.msAlert)) this.ctx.refreshNav?.(); } catch (e) { msErr = e.message; }
+    }
     const since = (c) => (c?.connectedAt ? ` · sinds ${new Date(c.connectedAt).toLocaleDateString('nl-BE')}` : '');
     // zoals Instellingen op de iPhone: lijst met rijen, tik = subpagina met terugknop
     const page = this.setPage ?? '';
@@ -1540,6 +1565,7 @@ export class Admin {
       // bovenaan de eigen instellingen (zoals bij de werknemer), daaronder het beheer
       const own = this.ctx.hasOwn?.();
       view.innerHTML = `<h1 class="page-title">Instellingen</h1>
+        ${this.msAlertHtml()}
         ${own ? '<div id="ownSettings"></div><h2 class="section-title">Beheer</h2>' : ''}
         ${iosGroup([
           iosRow({ icon: '👤', color: '#007aff', label: 'Klanten', value: cnt(m.customers), href: '#beheer/customers' }),
@@ -1562,7 +1588,7 @@ export class Admin {
         ], { header: 'Facturatie' })}
         ${iosGroup([
           google ? iosRow({ icon: '☁', color: '#34c759', label: 'Google Drive', value: esc(gs?.A?.email ?? (gs ? 'niet gekoppeld' : '')), act: 'page:google' }) : '',
-          this.ctx.storage !== 'test' ? iosRow({ icon: '☁', color: '#0078d4', label: 'OneDrive', value: esc(ms?.M?.email ?? (ms ? 'niet gekoppeld' : '')), act: 'page:onedrive' }) : '',
+          this.ctx.storage !== 'test' ? iosRow({ icon: '☁', color: '#0078d4', label: 'OneDrive', value: `${ms?.alert ? '⚠ ' : ''}${esc(ms?.M?.email ?? (ms ? 'niet gekoppeld' : ''))}`, act: 'page:onedrive' }) : '',
           iosRow({ icon: '🛰', color: '#007aff', label: 'Verzamelserver', value: esc(host), act: 'page:server' }),
         ], { header: 'Verbindingen' })}
         ${iosGroup([
@@ -1587,10 +1613,11 @@ export class Admin {
         ${gs?.A ? '<button class="link danger" data-act="gdisconnect">Ontkoppelen</button>' : ''}</div>
     </section>` : ''}
     ${show('onedrive') ? `<section class="card">
-      <h2>OneDrive (Microsoft 365)${info('Zakelijk Microsoft-account. De verzamelserver bewaart de koppeling en kan zo bestanden uitwisselen tussen Google Drive en OneDrive. Google Drive blijft de opslag van de app.')}</h2>
+      <h2>OneDrive (Microsoft 365)${info('Zakelijk Microsoft-account. Hier staan de facturen, offertes, prijslijsten en tarieven, zodat werknemers ze nooit zien. De verzamelserver bewaart de koppeling en controleert ze elke ochtend; bij een probleem krijgen de beheerders een melding. Google Drive blijft de opslag van de uren, planning en het materiaal.')}</h2>
       ${msErr ? `<div class="error">${esc(msErr)}</div>` : ''}
       ${ms && !ms.configured ? '<div class="notice">Vul eerst hieronder de gegevens van de app-registratie in.</div>' : ''}
-      ${ms?.config?.secretUnreadable ? '<div class="notice">De beheersleutel is gewijzigd: vul het clientgeheim opnieuw in.</div>' : ''}
+      ${ms?.alert ? `<div class="${ms.alert.level === 'err' ? 'error' : 'notice'}">⚠ ${esc(ms.alert.text)}</div>` : ''}
+      ${ms?.M && ms.config && !ms.config.secretExpires ? '<div class="notice">Vul hieronder in wanneer het clientgeheim vervalt. Dan krijg je een melding 30, 7 en 1 dag(en) vooraf.</div>' : ''}
       ${ms?.M ? `<p>✔ Gekoppeld met <b>${esc(ms.M.email ?? 'Microsoft-account')}</b>${since(ms.M)}</p>` : ms?.configured ? '<p class="warn-text">Nog niet gekoppeld.</p>' : ''}
       <div class="row">${ms?.configured ? `<button class="primary" data-act="msconnect">${ms.M ? 'Opnieuw koppelen' : 'Koppelen met OneDrive'}</button>` : ''}
         ${ms?.M ? '<button type="button" class="secondary" data-act="mstest">Verbinding testen</button><button class="link danger" data-act="msdisconnect">Ontkoppelen</button>' : ''}</div>
@@ -1604,6 +1631,7 @@ export class Admin {
         <label><span>Toepassings-id (client)</span><input name="clientId" placeholder="1a2b3c4d-…" value="${esc(ms.config?.clientId ?? '')}" spellcheck="false"></label>
         <label><span>Map-id (tenant)</span><input name="tenant" placeholder="1a2b3c4d-… of enautec.be" value="${esc(ms.config?.tenant === 'organizations' ? '' : ms.config?.tenant ?? '')}" spellcheck="false"></label>
         <label><span>Clientgeheim (Waarde)</span><input name="secret" type="password" autocomplete="new-password" placeholder="${ms.config?.secretSet ? '•••••••• ingesteld (leeg laten = behouden)' : 'Waarde van het clientgeheim'}"></label>
+        <label><span>Geheim vervalt op${info('Staat in Entra bij Certificaten en geheimen, kolom Verloopt. De server stuurt de beheerders 30, 7 en 1 dag(en) vooraf een melding.')}</span><input name="secretExpires" type="date" value="${esc(ms.config?.secretExpires ?? '')}"></label>
         <div><button class="primary">Opslaan</button></div>
       </form>
       ${ms.M ? '<p class="muted">Let op: een andere toepassings-id, tenant of een nieuw geheim verbreekt de huidige koppeling; daarna opnieuw koppelen.</p>' : ''}
@@ -1629,7 +1657,6 @@ export class Admin {
     </section>` : ''}
     ${show('pin') ? `<section class="card">
       <h2>Beheer-pincode${info('Beschermt het beheer in de app op een toestel waar de beheersleutel staat.')}</h2>
-      ${google ? '' : '<p class="muted">Let op: iedereen met het gedeelde Microsoft-account kan de bestanden in OneDrive wel openen.</p>'}
       <form class="row" id="pinForm"><input name="pin" type="password" inputmode="numeric" placeholder="Nieuwe pincode (min. 4 cijfers)" autocomplete="new-password"><button class="secondary">Wijzigen</button></form>
     </section>` : ''}
     ${show('loxone') ? `<section class="card">
@@ -1670,7 +1697,7 @@ export class Admin {
       const f = e.target.elements;
       const o = view.querySelector('#msCfgOut');
       try {
-        await this.ctx.saveMsConfig({ clientId: f.clientId.value.trim(), tenant: f.tenant.value.trim(), secret: f.secret.value.trim() });
+        await this.ctx.saveMsConfig({ clientId: f.clientId.value.trim(), tenant: f.tenant.value.trim(), secret: f.secret.value.trim(), secretExpires: f.secretExpires.value });
         toast('Microsoft-gegevens bewaard', 'ok');
         this.settings(view);
       } catch (err) { o.innerHTML = `<div class="error">${esc(err.message)}</div>`; }

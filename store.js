@@ -1,5 +1,5 @@
-// Gegevens eerst op het toestel, daarna naar OneDrive (zoals Leervoortgang).
-// Elk bestand wordt lokaal bewaard; wijzigingen gaan op de achtergrond naar OneDrive.
+// Gegevens eerst op het toestel, daarna naar Google Drive (zoals Leervoortgang).
+// Elk bestand wordt lokaal bewaard; wijzigingen gaan op de achtergrond naar Google Drive.
 // Bij gelijktijdige wijzigingen worden de bestanden per regel samengevoegd (nieuwste wint).
 import { DATA_FOLDER } from './config.js';
 
@@ -100,7 +100,7 @@ export class Store {
 
   has(path) { return !!this._read(path); }
 
-  /** Wijzig een bestand lokaal en plan het bewaren in OneDrive */
+  /** Wijzig een bestand lokaal en plan het bewaren in de opslag */
   change(path, fallback, fn) {
     const e = this._read(path) ?? { data: clone(fallback), eTag: null };
     const data = clone(e.data);
@@ -138,7 +138,7 @@ export class Store {
     else this._setStatus('error', e.message);
   }
 
-  /** Haal de laatste versie uit OneDrive en voeg samen met lokale wijzigingen */
+  /** Haal de laatste versie uit de opslag en voeg samen met lokale wijzigingen */
   async pull(path) {
     if (!this.drive) return;
     const known = this._read(path)?.eTag ?? null;
@@ -153,7 +153,7 @@ export class Store {
     if (JSON.stringify(data) !== JSON.stringify(e?.data ?? null)) this._emit(path, 'remote');
   }
 
-  /** Stuur lokale wijzigingen naar OneDrive (bij conflict: samenvoegen en opnieuw) */
+  /** Stuur lokale wijzigingen naar de opslag (bij conflict: samenvoegen en opnieuw) */
   async push(path, attempt = 0) {
     if (!this.drive) return;
     const e = this._read(path);
@@ -213,7 +213,7 @@ export class Store {
     }
   }
 
-  /** Lijst van bestanden in een map van OneDrive (bv. alle werknemers van een maand) */
+  /** Lijst van bestanden in een map van de opslag (bv. alle werknemers van een maand) */
   async list(folder) {
     if (!this.drive) return [];
     return this.drive.list(folder);

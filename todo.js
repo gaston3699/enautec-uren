@@ -127,39 +127,70 @@ export function loadPhotos(ctx, box) {
   });
 }
 
-/** Foto groot tonen; met meerdere foto's: vegen of pijltjes om door te bladeren */
+/** Foto groot tonen; met meerdere foto's: vegen (de foto volgt je vinger) of pijltjes om door te bladeren */
 export function showPhoto(urls, start = 0) {
   if (typeof urls === 'string') urls = [urls];
   let i = Math.max(0, Math.min(urls.length - 1, start));
   const wrap = document.createElement('div');
   wrap.className = 'modal-backdrop photo-view';
   const many = urls.length > 1;
-  wrap.innerHTML = `<img src="${urls[i]}" alt="Foto">
+  wrap.innerHTML = `<img src="${urls[i]}" alt="Foto" draggable="false">
     <button class="secondary pv-close" data-pv="close" aria-label="Sluiten">✕</button>
     ${many ? `<button class="secondary pv-prev" data-pv="prev" aria-label="Vorige foto">‹</button><button class="secondary pv-next" data-pv="next" aria-label="Volgende foto">›</button><span class="pv-count"></span>` : ''}`;
   const img = wrap.querySelector('img');
-  const show = () => { img.src = urls[i]; const n = wrap.querySelector('.pv-count'); if (n) n.textContent = `${i + 1} / ${urls.length}`; };
-  const go = (d) => { i = (i + d + urls.length) % urls.length; show(); };
+  const count = () => { const n = wrap.querySelector('.pv-count'); if (n) n.textContent = `${i + 1} / ${urls.length}`; };
+  const slide = (x, anim) => { img.style.transition = anim ? 'transform .2s ease-out, opacity .2s ease-out' : 'none'; img.style.transform = x ? `translateX(${x}px)` : ''; };
+  let busy = false;
+  // d = 1: volgende (huidige schuift naar links), d = -1: vorige
+  const go = (d) => {
+    if (!many || busy) return;
+    busy = true;
+    const w = wrap.clientWidth || 400;
+    slide(-d * w, true);
+    setTimeout(() => {
+      i = (i + d + urls.length) % urls.length;
+      img.src = urls[i]; count();
+      slide(d * w, false);
+      void img.offsetWidth; // nieuwe startpositie eerst tekenen
+      slide(0, true);
+      setTimeout(() => { busy = false; }, 200);
+    }, 200);
+  };
   const close = () => { wrap.remove(); document.removeEventListener('keydown', key); };
   const key = (e) => { if (e.key === 'Escape') close(); if (many && e.key === 'ArrowRight') go(1); if (many && e.key === 'ArrowLeft') go(-1); };
+  let dragEnd = 0; // klik vlak na een veegbeweging negeren (anders sluit de foto)
   wrap.onclick = (e) => {
+    if (performance.now() - dragEnd < 400) return;
     const a = e.target.closest('[data-pv]')?.dataset.pv;
     if (a === 'prev') return go(-1);
     if (a === 'next') return go(1);
     if (a === 'close' || e.target === wrap || !many) close();
   };
-  // vegen op een gsm
-  let x0 = null;
-  wrap.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; }, { passive: true });
-  wrap.addEventListener('touchend', (e) => {
-    if (x0 == null || !many) return;
-    const dx = e.changedTouches[0].clientX - x0;
-    x0 = null;
-    if (Math.abs(dx) > 40) go(dx < 0 ? 1 : -1);
+  // vegen: de foto volgt de vinger; ver genoeg of snel genoeg = volgende/vorige, anders terugveren
+  let p0 = null;
+  wrap.addEventListener('pointerdown', (e) => {
+    if (!many || busy || e.target.closest('[data-pv]') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    p0 = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId, dx: 0 };
   });
+  wrap.addEventListener('pointermove', (e) => {
+    if (!p0 || e.pointerId !== p0.id) return;
+    p0.dx = e.clientX - p0.x;
+    if (Math.abs(p0.dx) > 6) slide(p0.dx, false);
+  });
+  const up = (e) => {
+    if (!p0 || e.pointerId !== p0.id) return;
+    const { dx, t } = p0;
+    p0 = null;
+    const fast = Math.abs(dx) > 20 && Math.abs(dx) / Math.max(1, performance.now() - t) > 0.5;
+    if (Math.abs(dx) > Math.min(80, (wrap.clientWidth || 400) * 0.2) || fast) go(dx < 0 ? 1 : -1);
+    else slide(0, true);
+    if (Math.abs(dx) > 6) dragEnd = performance.now();
+  };
+  wrap.addEventListener('pointerup', up);
+  wrap.addEventListener('pointercancel', up);
   document.addEventListener('keydown', key);
   document.body.append(wrap);
-  show();
+  count();
 }
 
 /** Detailvenster van een puntje: uitleg, foto's, foto's toevoegen, uitleg aanpassen */

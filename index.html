@@ -937,7 +937,8 @@ details summary { cursor: pointer; font-weight: 700; margin-top: 8px; }
 .van-text { overflow-wrap: anywhere; }
 .van-row.done .van-text { text-decoration: line-through; opacity: .5; }
 /* foto's: bladeren */
-.photo-view { background: rgba(0,0,0,.92); }
+.photo-view { background: rgba(0,0,0,.92); touch-action: none; overscroll-behavior: contain; user-select: none; -webkit-user-select: none; overflow: hidden; }
+.photo-view img { touch-action: none; -webkit-user-drag: none; -webkit-touch-callout: none; will-change: transform; }
 .photo-view .pv-prev, .photo-view .pv-next, .photo-view .pv-close { position: fixed; width: 44px !important; height: 44px; min-height: 0 !important; padding: 0 !important; margin: 0;
   display: grid; place-items: center; border-radius: 50%; background: rgba(0,0,0,.45); color: #fff; border: 1px solid rgba(255,255,255,.35); }
 .photo-view .pv-prev, .photo-view .pv-next { top: auto; bottom: calc(14px + env(safe-area-inset-bottom)); font-size: 26px; }
