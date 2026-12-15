@@ -770,7 +770,7 @@ export async function foldersView(view, ctx, { loadRegs } = {}) {
   const infos = Object.fromEntries(await Promise.all(kinds.map(async ([k]) => [k, folders[k] ? await drive.browse(folders[k]).catch(() => null) : null])));
   const account = Object.values(infos).find((x) => x?.account)?.account ?? (await drive.browse('').catch(() => null))?.account ?? null;
   view.innerHTML = `<section class="card"><p class="muted">Kies per soort een map op ${account ? `de OneDrive van <b>${esc(account)}</b>` : 'de gekoppelde OneDrive'}, onder <b>Mijn bestanden</b>. Werknemers hebben hier nooit toegang toe.</p>
-    <ul class="pl-list">${kinds.map(([k, l, help]) => `<li><b>${l}</b>${info(help)}<span class="muted small">${folders[k] ? `${pathLabel(folders[k])}${infos[k]?.missing ? ' <span class="warn-text">(bestaat niet meer)</span>' : ''}${infos[k]?.webUrl ? ` · <a href="${esc(infos[k].webUrl)}" target="_blank" rel="noopener">Openen in OneDrive ↗</a>` : ''}` : 'nog niet gekozen'}</span>
+    <ul class="pl-list">${kinds.map(([k, l, help]) => `<li><b>${l}</b>${info(help)}<span class="muted small">${folders[k] ? `${pathLabel(folders[k])}${infos[k]?.missing ? ' <span class="warn-text">(bestaat niet meer)</span>' : ''}${infos[k]?.notebook ? '<br><span class="error-text">⚠ Dit is een OneNote-notitieblok, geen gewone map. Bestanden zijn hier moeilijk terug te vinden: kies een gewone map.</span>' : ''}${infos[k]?.webUrl ? ` · <a href="${esc(infos[k].webUrl)}" target="_blank" rel="noopener">Openen in OneDrive ↗</a>` : ''}` : 'nog niet gekozen'}</span>
       <button type="button" class="btn secondary small" data-pick="${k}">${folders[k] ? 'Wijzigen' : 'Kiezen…'}</button></li>`).join('')}</ul>
     ${folders.facturen ? `<p class="muted small">Voorbeeld: een factuur van 15 november 2026 komt in <code>${esc(folders.facturen)}/2026/Q4</code>.</p>` : ''}</section>
     ${folders.projecten && ctx.filesBackfill ? `<section class="card"><h2>Bestaande gegevens naar de projectmappen</h2>
@@ -830,13 +830,17 @@ function pickFolder(drive, start, title) {
       const list = wrap.querySelector('.fp-list');
       try {
         const r = await drive.browse(path);
-        const dirs = r.items.filter((x) => x.folder);
+        const dirs = r.items.filter((x) => x.folder || x.notebook);
+        const ok = wrap.querySelector('[data-act=ok]');
+        if (r.notebook && ok) ok.disabled = true;
         // wiens OneDrive is dit, en de map openen in OneDrive (nieuw tabblad)
         const acc = wrap.querySelector('.fp-acc');
         if (acc) acc.innerHTML = [r.account ? `OneDrive van <b>${esc(r.account)}</b>` : '', r.webUrl ? `<a href="${esc(r.webUrl)}" target="_blank" rel="noopener">Openen in OneDrive ↗</a>` : ''].filter(Boolean).join(' · ')
           + (path ? '' : '<br>Tip: maak hier een map, bv. <b>Enautec Uren</b>, met daarin Facturen, Offertes en Prijzen.');
-        list.innerHTML = dirs.length ? dirs.map((x) => `<li><button type="button" class="fp-dir" data-dir="${esc(x.name)}">📁 ${esc(x.name)}<span class="chev" aria-hidden="true">›</span></button></li>`).join('')
-          : `<li class="muted small">${r.missing ? 'Deze map bestaat (nog) niet.' : 'Geen submappen.'}</li>`;
+        list.innerHTML = (r.notebook ? '<li class="error-text small">Dit is een OneNote-notitieblok. Kies een gewone map.</li>' : '') + (dirs.length ? dirs.map((x) => x.notebook
+          ? `<li><span class="fp-dir muted" title="OneNote-notitieblok: kan niet gekozen worden">📓 ${esc(x.name)} <span class="small">(OneNote-notitieblok)</span></span></li>`
+          : `<li><button type="button" class="fp-dir" data-dir="${esc(x.name)}">📁 ${esc(x.name)}<span class="chev" aria-hidden="true">›</span></button></li>`).join('')
+          : `<li class="muted small">${r.missing ? 'Deze map bestaat (nog) niet.' : 'Geen submappen.'}</li>`);
         list.querySelectorAll('[data-dir]').forEach((b) => b.onclick = () => { path = path ? `${path}/${b.dataset.dir}` : b.dataset.dir; draw(); });
       } catch (e) { list.innerHTML = `<li class="error">${esc(e.message)}</li>`; }
     };
