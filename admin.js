@@ -1163,6 +1163,7 @@ export class Admin {
         ${lastBy ? `<p class="muted small">Laatst gewijzigd door ${esc(lastBy)}</p>` : ''}
         <label class="q-field"><span>Project</span><span class="sel-plus"><select name="projectId" required>${projOptions(projectId)}</select>
           <button type="button" class="round-plus" data-act="pe-new" aria-label="Nieuw project aanmaken" title="Nieuw project">+</button></span></label>
+        <label class="q-field"><span>Datum</span><input name="date" type="date" required value="${esc(date)}" style="max-width:11em"></label>
         ${personPickHtml({ name: 'who', label: 'Werknemers', empty: 'Niemand (= uitplannen)', people: emps.map((e) => ({ value: e.username, label: e.name })), selected: items.map((i) => i.username) })}
         <label class="q-field"><span>Uur (mag leeg)</span><input name="time" type="time" step="900" value="${esc(time)}" style="max-width:9em"></label>
         <label class="q-field"><span>Opmerking (mag leeg)</span><input name="note" value="${esc(note)}" placeholder="bv. sleutel bij buren"></label>
@@ -1216,6 +1217,8 @@ export class Admin {
         e.preventDefault();
         const pid = sel.value;
         if (!pid || pid === '__new') return toast('Kies een project.', 'err');
+        // andere datum: het blokje verhuist naar die dag
+        const nd = /^\d{4}-\d{2}-\d{2}$/.test(f.elements.date.value) ? f.elements.date.value : date;
         const who = new Set([...f.querySelectorAll('[name=who]:checked')].map((x) => x.value));
         const t = f.elements.time.value;
         const n = f.elements.note.value.trim();
@@ -1226,22 +1229,23 @@ export class Admin {
             if (it.deleted || it.date !== date || it.projectId !== projectId) continue;
             if (!who.has(it.username)) { Object.assign(it, { deleted: true, updated: now }); continue; }
             who.delete(it.username);
-            // stond die persoon die dag al op het nieuwe project: dit dubbel blokje weg
-            if (pid !== projectId && pl.items.some((x) => !x.deleted && x !== it && x.date === date && x.username === it.username && x.projectId === pid)) {
+            // stond die persoon op de (nieuwe) dag al op het (nieuwe) project: dit dubbel blokje weg
+            if ((pid !== projectId || nd !== date) && pl.items.some((x) => !x.deleted && x !== it && x.date === nd && x.username === it.username && x.projectId === pid)) {
               Object.assign(it, { deleted: true, updated: now }); continue;
             }
-            Object.assign(it, { projectId: pid, note: n, updated: now });
+            Object.assign(it, { projectId: pid, date: nd, note: n, updated: now });
             if (t) it.time = t; else delete it.time;
           }
           for (const username of who) {
-            if (pl.items.some((x) => !x.deleted && x.date === date && x.username === username && x.projectId === pid)) continue;
-            pl.items.push({ id: uid(), date, username, projectId: pid, note: n, ...(t ? { time: t } : {}), updated: now });
+            if (pl.items.some((x) => !x.deleted && x.date === nd && x.username === username && x.projectId === pid)) continue;
+            pl.items.push({ id: uid(), date: nd, username, projectId: pid, note: n, ...(t ? { time: t } : {}), updated: now });
           }
           // materiaal hoort bij het project: bij een ander project de regels daar bijvoegen
-          if (pid !== LEAVE) { if (pid !== projectId) addProjectNeed(pl, pid, lines, today()); else setNeed(pl, date, pid, lines); }
+          if (pid !== LEAVE) { if (pid !== projectId) addProjectNeed(pl, pid, lines, today()); else setNeed(pl, nd, pid, lines); }
         });
         close();
-        toast(pid !== projectId ? `Aangepast: nu ${label(pid)}` : 'Aangepast', 'ok');
+        const moved = nd !== date ? `verplaatst naar ${fmtDate(nd, { weekday: 'long', day: 'numeric', month: 'long' })}` : '';
+        toast(pid !== projectId ? `Aangepast: nu ${label(pid)}${moved ? `, ${moved}` : ''}` : moved ? moved[0].toUpperCase() + moved.slice(1) : 'Aangepast', 'ok');
       };
     };
     /**
