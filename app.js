@@ -277,6 +277,8 @@ const ctx = {
     location.assign(url);
   },
   testMs: () => serverAdmin('/api/admin/ms/test'),
+  /** Cebeo-webservice (via de server): actuele prijzen van artikelnummers. Niet in de demo. */
+  cebeoPrices: TEST ? null : (codes) => serverAdmin('/api/admin/cebeo/prices', { method: 'POST', body: JSON.stringify({ codes }) }),
   /** Artikellijst zonder prijzen op de server (voor de voorstellen bij gebruikt materiaal). Demo: in de browser. */
   catalogPut: async (body) => {
     if (!TEST) return serverAdmin('/api/admin/catalog', { method: 'PUT', body: JSON.stringify(body) });

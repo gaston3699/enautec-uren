@@ -153,6 +153,15 @@ export function applyEdits(items = [], supplier, edits = {}) {
   return out;
 }
 
+/**
+ * Actuele Cebeo-prijzen (webservice) in een lijst zetten: enkel de aankoopprijs verandert,
+ * omschrijving en eenheid blijven zoals ze waren. Artikels zonder antwoord blijven ongewijzigd.
+ */
+export function applyNetPrices(items = [], prices = []) {
+  const by = new Map(prices.filter((p) => p?.net != null && p.net >= 0).map((p) => [String(p.code), p.net]));
+  return items.map((x) => (by.has(String(x[0])) ? [x[0], x[1], x[2], by.get(String(x[0])), ...(x[4] != null ? [x[4]] : [])] : x));
+}
+
 /** Alle artikels van één leverancier (gefilterd op woorden), met prijzen; voor "Alles tonen" */
 export function listItems(lists, supplier, q = '', cfg = null) {
   const words = String(q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -415,8 +424,8 @@ export async function pricesView(view, ctx) {
     view.innerHTML = `<section class="card" id="plCard"><h2>Prijslijsten${info('Download je prijzen bij de groothandel of fabrikant als Excel of CSV en lees ze hier in. Enkel de artikels in het bestand worden bijgewerkt of toegevoegd; de andere blijven staan. Je ziet eerst wat er verandert. Werknemers zien de artikels (zonder prijzen) bij gebruikt materiaal.')}</h2>
       <p class="muted small">Sleep een prijslijst op een leverancier of ergens op deze kaart, of tik op Inlezen…</p>
       <ul class="pl-list">${known.map((s) => { const l = book.lists[s.id]; const kind = priceKind(s.id); return `<li class="drop-zone-row"><b>${esc(s.name)}</b>
-        <span class="muted small">${l?.items.length ? `${l.items.length.toLocaleString('nl-BE')} artikels · ${esc(kind)} · bijgewerkt ${esc(dateOf(l.importedAt))}` : 'nog niet ingelezen'}</span>
-        <span class="row nowrap">${l?.items.length ? `<button type="button" class="link small" data-browse="${esc(s.id)}">${browse === s.id ? 'Getoond' : 'Alles tonen'}</button>` : ''}<label class="btn secondary small">Inlezen…<input type="file" hidden accept=".xlsx,.csv,.txt,text/csv" data-import="${esc(s.id)}" data-name="${esc(s.name)}"></label>
+        <span class="muted small">${l?.items.length ? `${l.items.length.toLocaleString('nl-BE')} artikels · ${esc(kind)} · bijgewerkt ${esc(dateOf(l.importedAt))}${l.pricesAt ? ` · prijzen Cebeo ${esc(dateOf(l.pricesAt))}` : ''}` : 'nog niet ingelezen'}</span>
+        <span class="row nowrap">${s.id === 'cebeo' && ctx.cebeoPrices && l?.items.length ? `<button type="button" class="btn secondary small" data-act="cebeo-upd" title="Actuele prijzen ophalen bij Cebeo">↻ Prijzen</button>` : ''}${l?.items.length ? `<button type="button" class="link small" data-browse="${esc(s.id)}">${browse === s.id ? 'Getoond' : 'Alles tonen'}</button>` : ''}<label class="btn secondary small">Inlezen…<input type="file" hidden accept=".xlsx,.csv,.txt,text/csv" data-import="${esc(s.id)}" data-name="${esc(s.name)}"></label>
           <button type="button" class="link small" data-edit="${esc(s.id)}" aria-label="Instellingen ${esc(s.name)}">⚙︎</button></span>
         ${editing === s.id ? settingsHtml(s) : ''}</li>`; }).join('')}
         <li><b>${OWN.name}</b><span class="muted small">${own ? `${own} artikel(s)` : 'zelf toegevoegd, zonder prijslijst'}</span><span class="row nowrap">${own ? `<button type="button" class="link small" data-browse="${OWN.id}">${browse === OWN.id ? 'Getoond' : 'Alles tonen'}</button>` : ''}<button type="button" class="btn secondary small" data-act="pl-add">＋ Artikel</button></span></li></ul>
@@ -500,6 +509,7 @@ export async function pricesView(view, ctx) {
         tr.querySelector('.pl-sale').textContent = eur(priceOf(book.cfg, supplier, item).sale);
       } catch (err) { toast(err.message, 'err'); }
     };
+    view.querySelector('[data-act=cebeo-upd]')?.addEventListener('click', () => cebeoFlow(view.querySelector('#plImport'), book, ctx, () => draw()).catch((e) => toast(e.message, 'err')));
     view.querySelector('[data-act=pl-add]').onclick = () => addOwnFlow(view.querySelector('#plImport'), book, () => afterImport(OWN.id));
     view.querySelector('[data-act=pl-pub]').onclick = async (e) => {
       e.target.disabled = true;
@@ -684,6 +694,59 @@ function addOwnFlow(box, book, done) {
       done();
     } catch (err) { toast(err.message, 'err'); }
   };
+}
+
+/** Cebeo: actuele aankoopprijzen ophalen via de webservice (ArticleGet), verschil tonen, dan pas bewaren */
+async function cebeoFlow(box, book, ctx, done) {
+  const ID = 'cebeo';
+  const list = await book.list(ID);
+  const codes = [...new Set((list?.items ?? []).map((x) => String(x[0]).trim()))];
+  const valid = codes.filter((c) => /^\d{1,7}$/.test(c));
+  if (!valid.length) {
+    box.innerHTML = `<div class="pl-import"><p class="warn-text">Geen enkel artikel in de Cebeo-lijst heeft een Cebeo-artikelnummer (enkel cijfers, bv. 169509). Lees de lijst in met de kolom van het Cebeo-nummer als artikelcode.</p>
+      <div class="row"><button type="button" class="secondary" data-act="plcancel">Sluiten</button></div></div>`;
+    box.querySelector('[data-act=plcancel]').onclick = () => { box.innerHTML = ''; };
+    return;
+  }
+  const prices = [];
+  const missing = [];
+  const STEP = 500;
+  try {
+    for (let i = 0; i < valid.length; i += STEP) {
+      box.innerHTML = `<div class="pl-import"><p class="muted">Prijzen ophalen bij Cebeo… ${Math.min(i + STEP, valid.length).toLocaleString('nl-BE')} van ${valid.length.toLocaleString('nl-BE')}</p></div>`;
+      const r = await ctx.cebeoPrices(valid.slice(i, i + STEP));
+      prices.push(...(r.items ?? []));
+      missing.push(...(r.missing ?? []));
+    }
+  } catch (e) {
+    box.innerHTML = `<div class="pl-import"><div class="error">${esc(e.message)}</div><div class="row"><button type="button" class="secondary" data-act="plcancel">Sluiten</button></div></div>`;
+    box.querySelector('[data-act=plcancel]').onclick = () => { box.innerHTML = ''; };
+    return;
+  }
+  const before = list.items;
+  const after = applyNetPrices(before, prices);
+  const diff = compareItems(before, after);
+  const top = [...diff.changed.slice(0, 8), ...diff.changed.slice(-3).filter((x) => x.pct < 0 && !diff.changed.slice(0, 8).includes(x))];
+  const other = codes.length - valid.length;
+  box.innerHTML = `<div class="pl-import"><h3>Cebeo: actuele prijzen${info('Enkel de aankoopprijs verandert. Omschrijving, eenheid en je eigen marges blijven zoals ze zijn. Artikels die Cebeo niet kent, blijven ongewijzigd.')}</h3>
+    <p><b>${diff.changed.length.toLocaleString('nl-BE')}</b> prijs gewijzigd · <b>${(prices.length - diff.changed.length).toLocaleString('nl-BE')}</b> ongewijzigd${missing.length ? ` · <b>${missing.length}</b> niet gevonden bij Cebeo` : ''}${other ? ` · <b>${other}</b> zonder Cebeo-nummer (overgeslagen)` : ''}.</p>
+    ${top.length ? `<details class="pl-changes" open><summary>Grootste wijzigingen</summary><ul>${top.map((x) => `<li>${esc(x.desc || x.code)}: ${eur(x.old)} → ${eur(x.net)} <b class="${x.pct > 0 ? 'danger' : 'ok-text'}">${x.pct > 0 ? '+' : ''}${x.pct?.toLocaleString('nl-BE') ?? ''} %</b></li>`).join('')}</ul></details>` : ''}
+    ${missing.length ? `<details class="pl-changes"><summary>Niet gevonden bij Cebeo</summary><p class="muted small">${missing.slice(0, 50).map(esc).join(', ')}${missing.length > 50 ? ' …' : ''}</p></details>` : ''}
+    <div class="row"><button type="button" class="primary" data-act="plsave" ${diff.changed.length ? '' : 'disabled'}>Bewaren</button><button type="button" class="secondary" data-act="plcancel">${diff.changed.length ? 'Annuleren' : 'Sluiten'}</button></div></div>`;
+  box.querySelector('[data-act=plcancel]').onclick = () => { box.innerHTML = ''; };
+  box.querySelector('[data-act=plsave]').onclick = async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = 'Bewaren…';
+    try {
+      // opnieuw toepassen op de lijst zoals ze nu op OneDrive staat
+      const saved = await book.changeList(ID, 'Cebeo', (l) => { l.items = applyNetPrices(l.items, prices); l.pricesAt = Date.now(); });
+      await book.change((c) => { c.suppliers[ID] = { ...(c.suppliers[ID] ?? {}), name: c.suppliers[ID]?.name || 'Cebeo', count: saved.items.length }; });
+      toast(`${diff.changed.length} Cebeo-prijzen bijgewerkt`, 'ok');
+      box.innerHTML = '';
+      done(ID);
+    } catch (err) { toast(err.message, 'err'); e.target.disabled = false; e.target.textContent = 'Bewaren'; }
+  };
+  box.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
 
 /** Prijslijst inlezen: kolommen kiezen, voorbeeld en verschil tonen, dan pas bewaren */
