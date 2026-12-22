@@ -193,6 +193,22 @@ export function markRunning(segs, now) {
 }
 
 /**
+ * Nieuw blok of nieuwe regel vanaf ts (vandaag): een blok dat nog bezig is (openEnd of running) en vóór ts
+ * eindigt, loopt door tot ts en stopt daar, als er niets tussen zit. Zo geeft een projectwissel geen gat
+ * (en dus geen automatische pauze). Het bewaarde einde van een lopend blok is maar voorlopig.
+ */
+export function extendOpen(segs, ts) {
+  const before = segs.filter((o) => o.start < ts && o.end <= ts);
+  const last = before.sort((x, y) => y.end - x.end)[0];
+  if (!last || !(last.openEnd || last.running)) return segs;
+  if (segs.some((o) => o !== last && o.start < ts && o.end > last.end)) return segs;
+  last.end = ts;
+  delete last.openEnd; delete last.running; delete last.endOpen;
+  if (last.auto) last.auto = { ...last.auto, end: false };
+  return segs;
+}
+
+/**
  * Badgen maakt geen nieuwe regel: tussen twee atelierblokken van badges waar niets anders tussen zit
  * (even buiten en terug binnen), loopt het atelier gewoon door. Eerste badge = begin, laatste = einde.
  */
@@ -1085,6 +1101,8 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     if (cut) for (const o of segs) {
       if (o.start < ts && o.end > ts) { o.end = ts; delete o.openEnd; delete o.running; delete o.endOpen; if (o.auto) o.auto = { ...o.auto, end: false }; }
     }
+    // vandaag: een blok dat nog bezig is, loopt door tot het nieuwe begint (geen gat, geen pauze)
+    if (cut && date === today()) extendOpen(segs, ts);
     return ts;
   }
   /** Eerste blok dat na ts begint (het nieuwe blok mag daar niet over lopen) */
@@ -1142,10 +1160,11 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     let proposal = last ? last.end : nowQ ?? localToTs(date, kindKey === 'verplaatsing' ? '07:30' : '08:00');
     if (nowQ != null && last && nowQ > last.end) proposal = nowQ;
     const title = { verplaatsing: 'Nieuwe heenrit', terug: 'Nieuwe terugrit', werk: 'Nieuw blok: werk', atelier: 'Nieuw blok: atelier', pauze: 'Nieuwe pauze' }[kindKey] ?? 'Nieuw blok';
-    const lastEnd = last?.end ?? null;
     // een pauze midden in een werkblok knipt dat blok in twee (zie fitPauses), andere blokken stoppen het vorige
     const start = await askStart(title, proposal, kind !== 'pauze');
     if (start == null) return;
+    // na askStart: een lopend blok kan intussen verlengd zijn tot het nieuwe startuur
+    const lastEnd = last?.end ?? null;
     const workLike = (k) => k === 'werk' || k === 'atelier';
     // vandaag: een echt gat tussen het vorige blok en het nieuwe wordt pauze (behalve bij een pauze)
     if (isToday && last && lastEnd != null && start > lastEnd + MIN && kind !== 'pauze' && last.kind !== 'pauze' && start <= (nowQ ?? start)) {
