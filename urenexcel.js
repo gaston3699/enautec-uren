@@ -4,7 +4,7 @@ import { dayTotals, startDate, ensureMonths, labelOf } from './report.js';
 import { PATHS } from './store.js';
 import { emptyReg, rulesFrom } from './day.js';
 import { localTime, datesBetween, fmtDate, shiftDate, today as todayFn } from './time.js';
-import { weekStart, weekNumber, expectedMinutes, holidayName, shiftMonth } from './periods.js';
+import { weekStart, weekNumber, expectedMinutes, holidayName, shiftMonth, monthDays } from './periods.js';
 import { loadExcelJS, styleHeader } from './export.js';
 
 const KEYS = ['werf', 'atelier', 'verpl', 'work', 'exp', 'open', 'km'];
@@ -83,11 +83,80 @@ const sums = (g) => ({
   km: Math.round(g.km), pending: h(g.pending),
 });
 
+/** Kolombreedte: minstens de koptekst plus ruimte voor het filterknopje */
+const wide = (cols) => cols.map((c) => ({ ...c, width: Math.max(c.width ?? 10, String(c.header).length + 4) }));
+
+const DAY_NL = (d) => fmtDate(d, { weekday: 'short', day: 'numeric', month: 'numeric' });
+const short = (d) => `${Number(d.slice(8))}/${Number(d.slice(5, 7))}`;
+
+/**
+ * Eén lijst om open en dicht te klappen: jaar → maand → week → dag (nieuwste bovenaan).
+ * Een week die over twee maanden loopt, staat bij elke maand met enkel de dagen van die maand.
+ * → [{ level: 0..3, label, ...totalen, start, end, projects, status }]
+ */
+export function outlineRows(ov) {
+  const out = [];
+  const add = (level, label, g, extra = {}) => out.push({ level, label, ...g, ...extra });
+  const days = [...ov.days].sort((a, b) => b.date.localeCompare(a.date));
+  for (const y of [...ov.years].reverse()) {
+    add(0, String(y.year), y);
+    for (const m of [...ov.months].reverse().filter((x) => x.month.startsWith(`${y.year}-`))) {
+      add(1, MONTH_NL(m.month), m);
+      const inMonth = days.filter((d) => d.date.startsWith(m.month));
+      const weeks = [];
+      for (const d of inMonth) {
+        const mon = weekStart(d.date);
+        let w = weeks.find((x) => x.mon === mon);
+        if (!w) { w = { mon, days: [], ...empty(), pending: 0 }; weeks.push(w); }
+        w.days.push(d);
+        for (const k of KEYS) w[k] += d[k];
+        w.pending += d.pending;
+      }
+      for (const w of weeks) {
+        // week binnen deze maand: van maandag (of de 1ste) tot zondag (of de laatste van de maand)
+        const from = [w.mon, `${m.month}-01`].sort().at(-1);
+        const to = [shiftDate(w.mon, 6), monthDays(m.month).at(-1)].sort()[0];
+        add(2, `Week ${weekNumber(w.mon)} (${short(from)}–${short(to)})`, w);
+        for (const d of w.days) {
+          add(3, DAY_NL(d.date), d, { start: d.start, end: d.end, projects: d.projects, status: d.status || d.holiday });
+        }
+      }
+    }
+  }
+  return out;
+}
+
 /** Excel-werkboek (ExcelJS) uit hoursOverview; nieuwste periode bovenaan */
 export function fillWorkbook(wb, ov, name) {
+  // 1. Overzicht: open- en dichtklappen met + en − (jaar → maand → week → dag)
+  // knopjes (+/−) boven de groep: de totaalregel staat boven zijn maanden, weken en dagen
+  const ov1 = wb.addWorksheet('Overzicht', {
+    properties: { outlineLevelRow: 3, outlineProperties: { summaryBelow: false, summaryRight: false } },
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+  ov1.columns = wide([{ header: 'Periode', key: 'label', width: 26 }, ...SUMS,
+    { header: 'Begin', key: 'start', width: 7 }, { header: 'Einde', key: 'end', width: 7 },
+    { header: 'Status', key: 'status', width: 15 }, { header: 'Klant / project', key: 'projects', width: 40 }]);
+  const rows = outlineRows(ov);
+  rows.forEach((r, i) => {
+    const row = ov1.addRow({
+      label: r.label, ...sums(r), start: r.start ? localTime(r.start) : '', end: r.end ? localTime(r.end) : '',
+      status: r.status ?? '', projects: r.projects ?? '',
+    });
+    row.outlineLevel = r.level;
+    if (r.level > 0) row.hidden = true; // bij het openen enkel de jaren
+    // regel met een groep eronder: dichtgeklapt (+), zodat een + telkens maar één niveau openklapt.
+    // ExcelJS kent dat enkel als afgeleide waarde, daarom per rij overschreven.
+    if (rows[i + 1]?.level > r.level) Object.defineProperty(row, 'collapsed', { value: true, configurable: true });
+    row.getCell('label').alignment = { indent: r.level * 2 };
+    if (r.level <= 1) row.font = { bold: true };
+  });
+  styleHeader(ov1);
+  ov1.autoFilter = undefined; // filteren gaat niet samen met open- en dichtklappen
+
   const sheet = (title, first, rows, extra = []) => {
     const ws = wb.addWorksheet(title);
-    ws.columns = [...first, ...SUMS, ...extra];
+    ws.columns = wide([...first, ...SUMS, ...extra]);
     for (const r of rows) ws.addRow(r);
     styleHeader(ws);
     return ws;
