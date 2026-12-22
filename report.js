@@ -103,7 +103,7 @@ export function savedDays(ctx, username, dates) {
   return out;
 }
 
-function labelOf(ctx, s) {
+export function labelOf(ctx, s) {
   const m = ctx.master();
   if (s.projectId) {
     const p = m.projects.find((x) => x.id === s.projectId);

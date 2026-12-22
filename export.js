@@ -7,7 +7,7 @@ import { workTypeName } from './projects.js';
 
 const EXCELJS = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
 
-function loadExcelJS() {
+export function loadExcelJS() {
   if (window.ExcelJS) return Promise.resolve(window.ExcelJS);
   return new Promise((resolve, reject) => {
     const s = document.createElement('script');
@@ -20,7 +20,7 @@ function loadExcelJS() {
 
 const hours = (ms) => Math.round((ms / 3600000) * 100) / 100;
 
-function styleHeader(ws) {
+export function styleHeader(ws) {
   ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF111111' } };
   ws.views = [{ state: 'frozen', ySplit: 1 }];

@@ -14,6 +14,7 @@ import { esc, alive, byName, projectLabel, toast, sha256, copyText, info, iosGro
 import { seedDemo } from './demo.js';
 import { initUpdates, confirmDialog } from './update.js';
 import { ensureMonths, openDays, openDaysButton, yearHtml, agendaPast } from './report.js';
+import { exportHours } from './urenexcel.js';
 import { initCombos } from './combo.js';
 import { renderProjects } from './projecten.js';
 import { planningHtml, NAV_APPS, defaultNav, AGENDA_VIEWS, visibleDays } from './calendar.js';
@@ -1177,7 +1178,23 @@ async function viewYear(date) {
   await ensureMonths(ctx, me, months);
   const box = $main.querySelector('#yearBox');
   if (!box || location.hash !== here) return;
-  box.innerHTML = openDaysButton(ctx, me) + yearHtml(ctx, me, year);
+  const emps = isAdminEmployee() ? alive(ctx.master().employees).filter((e) => e.username !== me).sort(byName) : [];
+  box.innerHTML = openDaysButton(ctx, me) + yearHtml(ctx, me, year)
+    + `<section class="card center xlsx-hours"><p class="row center"><button type="button" class="btn secondary" data-act="hours-xlsx">⬇ ${emps.length ? 'Uren naar Excel' : 'Al mijn uren naar Excel'}</button>
+      ${emps.length ? `<select data-hours-of aria-label="Uren van"><option value="${esc(me)}">Mijn uren</option>${emps.map((e) => `<option value="${esc(e.username)}">${esc(e.name ?? e.username)}</option>`).join('')}</select>` : ''}
+      ${info('Eén Excel-bestand met al je uren sinds je begon: tabbladen Jaren, Maanden, Weken en Dagen. Enkel bevestigde dagen tellen mee bij Gewerkt; niet bevestigde uren staan in een aparte kolom.')}</p></section>`;
+  box.querySelector('[data-act=hours-xlsx]').onclick = async (e) => {
+    const who = box.querySelector('[data-hours-of]')?.value || me;
+    e.target.disabled = true;
+    const old = e.target.textContent;
+    e.target.textContent = 'Excel maken…';
+    try {
+      const ov = await exportHours(ctx, who);
+      toast(`Excel gemaakt: ${fmtHours(ov.total.work)} gewerkt${ov.total.open ? `, ${ov.total.open} dag(en) nog open` : ''}`, 'ok');
+    } catch (err) { toast(err.message || 'Excel maken mislukt', 'err'); }
+    e.target.disabled = false;
+    e.target.textContent = old;
+  };
   box.querySelector('[data-confirm-run]')?.addEventListener('click', () => { try { sessionStorage.setItem(CONFIRM_RUN, '1'); } catch { /* geblokkeerd */ } });
   // maand in de tabel aantikken → die maand in de agenda (de 1ste)
   box.querySelectorAll('[data-href]').forEach((tr) => tr.onclick = () => { location.hash = tr.dataset.href; });
