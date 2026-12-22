@@ -14,6 +14,7 @@ import { weekStart, weekNumber, monthDays, shiftMonth, isoDay, holidayName } fro
 import { planningHtml, visibleDays, needOf, LEAVE, enableChipDrag, projectNeedLines, setProjectNeed, addProjectNeed, copyPlanned, nextWorkday } from './calendar.js';
 import { renderProjects } from './projecten.js';
 import { confirmDialog } from './update.js';
+import { FIRM_COLORS, firmsOf, firmTag } from './firms.js';
 import { trackHtml, dayTotals } from './report.js';
 import { hue } from './calendar.js';
 import { esc, uid, alive, byName, projectLabel, toast, copyText, sha256, personPickHtml, info, fold, iosGroup, iosRow, matRowHtml, matAddHtml, wireSwipe, dropFile, listFilterHtml, LIST_SEARCH_MIN } from './ui.js';
@@ -62,6 +63,7 @@ const ENTITIES = {
       { k: 'city', label: 'Gemeente' },
       { k: 'phone', label: 'Telefoon', noList: true },
       { k: 'vat', label: 'BTW-nummer' },
+      { k: 'firm_id', label: 'Standaardfirma', type: 'select', options: (m) => firmsOf(m), help: 'nieuwe projecten van deze klant krijgen deze firma' },
       { k: 'note', label: 'Opmerking', noList: true },
     ],
   },
@@ -88,6 +90,24 @@ const ENTITIES = {
       { k: 'customer_id', label: 'Klant', type: 'select', options: (m) => alive(m.customers).sort(byName) },
       { k: 'site_id', label: 'Werf', type: 'select', options: (m) => alive(m.sites).filter((s) => s.type === 'klant').sort(byName) },
       { k: 'work_type', label: 'Type werk', type: 'select', options: (m) => workTypesOf(m) },
+      { k: 'firm_id', label: 'Voor (firma)', type: 'select', options: (m) => firmsOf(m), help: 'leeg = standaardfirma van de klant' },
+      { k: 'active', label: 'Actief', type: 'bool' },
+    ],
+  },
+  firms: {
+    title: "Firma's", newLabel: 'Nieuwe firma',
+    help: 'Elke zelfstandige heeft een eigen firma met eigen projecten. Een project krijgt automatisch de standaardfirma van de klant; maakt een zelfstandige zelf een project zonder klant, dan zijn eigen firma. Projecten zonder firma (en zonder klant met een firma) horen bij de standaardfirma. De afkorting en kleur komen als labeltje in de projectlijst.',
+    fields: [
+      { k: 'tag', label: '', noForm: true, render: (r) => firmTag(r) },
+      { k: 'name', label: 'Naam', req: true, help: 'bv. de naam van de firma' },
+      { k: 'short', label: 'Afkorting', help: 'bv. W, PJ (leeg = beginletters)' },
+      { k: 'owner', label: 'Zelfstandige', type: 'select', options: (m) => alive(m.employees).map((e) => ({ id: e.username, name: e.name })).sort(byName) },
+      { k: 'color', label: 'Kleur', type: 'select', options: () => FIRM_COLORS, noList: true },
+      { k: 'is_default', label: 'Standaardfirma', type: 'bool', def: false },
+      { k: 'vat', label: 'BTW-nummer' },
+      { k: 'address', label: 'Adres', noList: true, help: 'straat nr, postcode gemeente' },
+      { k: 'phone', label: 'Telefoon', noList: true },
+      { k: 'email', label: 'E-mail', noList: true },
       { k: 'active', label: 'Actief', type: 'bool' },
     ],
   },
@@ -124,6 +144,7 @@ const boolOf = (v, f) => {
 };
 
 const fieldValue = (f, row, m) => {
+  if (f.render) return f.render(row, m);
   if (f.type === 'bool') return boolOf(row[f.k], f) ? '✔' : '—';
   if (f.type === 'coords') {
     if (row.lat == null) return `<span class="pill warn">${row.geo === 'niet gevonden' ? 'adres niet gevonden' : 'ontbreekt'}</span>`;
@@ -211,7 +232,7 @@ export class Admin {
       this.msChecked = true;
       this.loadMsAlert().then(() => { if (this.msAlert && this.tab === 'export' && this.el?.isConnected) this.render(this.el, 'export'); });
     }
-    const titles = { nieuw: 'Te bevestigen', customers: 'Klanten', projects: 'Projecten', sites: 'Locaties', workTypes: 'Soorten werk', articles: 'Artikels',
+    const titles = { nieuw: 'Te bevestigen', firms: "Firma's", customers: 'Klanten', projects: 'Projecten', sites: 'Locaties', workTypes: 'Soorten werk', articles: 'Artikels',
       employees: 'Werknemers', vans: 'Bestelwagens', leveranciers: 'Leveranciers', andere: 'Andere', badges: 'Badges', toestellen: 'Toestellen', export: 'Facturatie', tarieven: 'Tarieven', prijzen: 'Prijslijsten en marges', mappen: 'OneDrive-mappen', bijlage: 'Factuurbijlage', tefactureren: 'Te factureren', nacalculatie: 'Nacalculatie', offertes: 'Offertes' };
     // een lijst uit Instellingen: terugknop linksboven
     const sub = this.groupOf(tab) === 'instellingen' && tab !== 'instellingen';
@@ -346,6 +367,8 @@ export class Admin {
       rec.updated = Date.now();
       this.ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => {
         mm[name] = (mm[name] ?? []).filter((x) => x.id !== rec.id);
+        // maar één standaardfirma
+        if (name === 'firms' && rec.is_default) for (const f of mm[name]) if (f.is_default) Object.assign(f, { is_default: false, updated: rec.updated });
         mm[name].push(rec);
       });
       toast('Bewaard', 'ok');
@@ -1577,6 +1600,7 @@ export class Admin {
           iosRow({ icon: '📍', color: '#34c759', label: 'Locaties', value: cnt(m.sites), href: '#beheer/sites' }),
           iosRow({ icon: '🛠', color: '#5856d6', label: 'Soorten werk', href: '#beheer/workTypes' }),
           iosRow({ icon: '📦', color: '#af52de', label: 'Artikels', value: cnt(m.articles), href: '#beheer/articles' }),
+          iosRow({ icon: '🏢', color: '#ff9500', label: "Firma's", sub: 'wie is opdrachtgever van een project', value: cnt(m.firms ?? []), href: '#beheer/firms' }),
         ], { header: 'Gegevens' })}
         ${iosGroup([
           iosRow({ icon: '👷', color: '#ff2d55', label: 'Werknemers', value: cnt(m.employees), href: '#beheer/employees' }),

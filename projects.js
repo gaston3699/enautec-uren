@@ -2,6 +2,7 @@
 import { PATHS, EMPTY_MASTER } from './store.js';
 import { esc, uid, alive, byName, info } from './ui.js';
 import { projectNumber } from './time.js';
+import { firmForNew, firmSelect, firmOfProject } from './firms.js';
 
 /** Standaard soorten werk (de beheerder kan ze aanpassen bij Beheer → Soorten werk) */
 export const DEFAULT_WORK_TYPES = [
@@ -93,12 +94,17 @@ export function createCustomer(ctx, name) {
  * Project bewaren in de stamgegevens; geeft het nieuwe project terug.
  * Aangemaakt vanuit de werknemersweergave → "te bevestigen" door de beheerder (samenvoegen of bevestigen).
  */
-export function createProject(ctx, { name, customerId = null, siteId = null, code = '', workType = null, stage = null, billing = null }) {
+export function createProject(ctx, { name, customerId = null, siteId = null, code = '', workType = null, stage = null, billing = null, firmId = undefined }) {
+  // firma: gekozen in het venster, anders die van de klant of van wie het aanmaakt.
+  // Enkel bewaard als ze afwijkt van wat het project vanzelf zou krijgen (klant of standaardfirma).
+  const m = ctx.master();
+  const chosen = firmId !== undefined ? firmId : firmForNew(m, { customerId, username: creator(ctx) })?.id ?? null;
+  const firm = chosen && chosen !== firmOfProject(m, { customer_id: customerId || null })?.id ? chosen : null;
   const p = {
     id: uid(), number: projectNumber({ created_at: Date.now() }), name: name.trim(), code: code.trim(), customer_id: customerId || null, site_id: siteId || null, work_type: workType || null,
     active: true, ...(needsConfirm(ctx) ? { pending: true } : {}), created_by: creator(ctx), created_at: Date.now(), updated: Date.now(),
     // stage 'offerte' = nog een offerte (tabblad Projecten → Offerte); billing = 'regie' of 'offerte'
-    ...(stage ? { stage } : {}), ...(billing ? { billing } : {}),
+    ...(stage ? { stage } : {}), ...(billing ? { billing } : {}), ...(firm ? { firm_id: firm } : {}),
   };
   ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { (mm.projects ??= []).push(p); });
   return p;
@@ -122,6 +128,7 @@ export function newProjectDialog(ctx, { customerId = null, siteId = null, workTy
           ${customers.map((c) => `<option value="${esc(c.id)}" ${c.id === customerId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
           <button type="button" class="round-plus" data-a="newcust" aria-label="Nieuwe klant toevoegen" title="Nieuwe klant">+</button></span></label>
         <label class="np-newcust" hidden><span>Naam van de nieuwe klant</span><input name="newCustomer" autocomplete="off" placeholder="bv. Janssens Peter"></label>
+        ${firmSelect(m, firmForNew(m, { customerId, username: creator(ctx) })?.id)}
         ${offer ? '' : `<div class="seg-ctl np-billing" role="group" aria-label="Regie of op offerte"><button type="button" class="on" data-billing="regie">In regie</button><button type="button" data-billing="offerte">Op offerte</button></div>
         <label><span>Type werk</span><select name="workType">${workTypeOptions(m, workType)}</select></label>
         <label><span>Projectcode (mag leeg)</span><input name="code" autocomplete="off"></label>`}
@@ -144,7 +151,14 @@ export function newProjectDialog(ctx, { customerId = null, siteId = null, workTy
       if (nw) { form.elements.customer.value = ''; form.elements.newCustomer.focus(); }
     };
     form.querySelector('[data-a=newcust]').addEventListener('click', (e) => { e.preventDefault(); showNew(form.querySelector('.np-newcust').hidden); });
-    form.elements.customer.addEventListener('change', () => { if (form.elements.customer.value) showNew(false); });
+    form.elements.customer.addEventListener('change', () => {
+      if (form.elements.customer.value) showNew(false);
+      if (form.elements.firm && !form.elements.firm.dataset.touched) {
+        const f = firmForNew(ctx.master(), { customerId: form.elements.customer.value || null, username: creator(ctx) });
+        if (f) form.elements.firm.value = f.id;
+      }
+    });
+    form.elements.firm?.addEventListener('change', () => { form.elements.firm.dataset.touched = '1'; });
     form.onsubmit = (e) => {
       e.preventDefault();
       const name = form.elements.name.value.trim();
@@ -158,6 +172,7 @@ export function newProjectDialog(ctx, { customerId = null, siteId = null, workTy
       done(createProject(ctx, {
         name, customerId: cid, siteId: cid && cid === customerId ? siteId : null,
         code: form.elements.code?.value ?? '', workType: form.elements.workType?.value || null,
+        ...(form.elements.firm ? { firmId: form.elements.firm.value || null } : {}),
         ...(offer ? { stage: 'offerte' } : { billing }),
       }));
     };
@@ -187,6 +202,7 @@ export function editProjectDialog(ctx, projectId) {
           ${customers.map((c) => `<option value="${esc(c.id)}" ${c.id === p.customer_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
           <button type="button" class="round-plus" data-a="newcust" aria-label="Nieuwe klant toevoegen" title="Nieuwe klant">+</button></span></label>
         <label class="np-newcust" hidden><span>Naam van de nieuwe klant</span><input name="newCustomer" autocomplete="off" placeholder="bv. Janssens Peter"></label>
+        ${firmSelect(m, firmOfProject(m, p)?.id)}
         ${offer ? '' : `<div class="seg-ctl np-billing" role="group" aria-label="Regie of op offerte"><button type="button" class="${p.billing !== 'offerte' ? 'on' : ''}" data-billing="regie">In regie</button><button type="button" class="${p.billing === 'offerte' ? 'on' : ''}" data-billing="offerte">Op offerte</button></div>
         <label><span>Projectcode (mag leeg)</span><input name="code" value="${esc(p.code ?? '')}" autocomplete="off"></label>`}
       </div>
@@ -208,7 +224,14 @@ export function editProjectDialog(ctx, projectId) {
       if (nw) { form.elements.customer.value = ''; form.elements.newCustomer.focus(); }
     };
     form.querySelector('[data-a=newcust]').addEventListener('click', (e) => { e.preventDefault(); showNew(form.querySelector('.np-newcust').hidden); });
-    form.elements.customer.addEventListener('change', () => { if (form.elements.customer.value) showNew(false); });
+    form.elements.customer.addEventListener('change', () => {
+      if (form.elements.customer.value) showNew(false);
+      if (form.elements.firm && !form.elements.firm.dataset.touched) {
+        const f = firmForNew(ctx.master(), { customerId: form.elements.customer.value || null, username: creator(ctx) });
+        if (f) form.elements.firm.value = f.id;
+      }
+    });
+    form.elements.firm?.addEventListener('change', () => { form.elements.firm.dataset.touched = '1'; });
     form.onsubmit = (e) => {
       e.preventDefault();
       const name = form.elements.name.value.trim();
@@ -223,6 +246,12 @@ export function editProjectDialog(ctx, projectId) {
         const x = mm.projects.find((q) => q.id === projectId);
         if (!x) return;
         Object.assign(x, { name, customer_id: cid, updated: Date.now(), ...(offer ? {} : { billing, code: form.elements.code.value.trim() }) });
+        // firma enkel bewaren als ze afwijkt van wat de app zelf zou kiezen, anders volgt ze de klant
+        if (form.elements.firm) {
+          const auto = firmOfProject(mm, { customer_id: cid })?.id;
+          if (form.elements.firm.value && form.elements.firm.value !== auto) x.firm_id = form.elements.firm.value;
+          else delete x.firm_id;
+        }
       });
       done(true);
     };

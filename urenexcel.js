@@ -6,6 +6,26 @@ import { emptyReg, rulesFrom } from './day.js';
 import { localTime, datesBetween, fmtDate, shiftDate, today as todayFn } from './time.js';
 import { weekStart, weekNumber, expectedMinutes, holidayName, shiftMonth, monthDays } from './periods.js';
 import { loadExcelJS, styleHeader } from './export.js';
+import { firmOfProject, firmsOf } from './firms.js';
+
+/**
+ * Gewerkte minuten van een dag verdeeld per firma: naar rato van de duur van de regels met een project.
+ * Regels zonder project (atelier, verplaatsing) volgen de firma's van die dag; zonder project die dag: de standaardfirma.
+ */
+export function splitByFirm(segs, work, firmOf, fallback) {
+  const dur = new Map();
+  for (const s of segs) {
+    if (s.kind === 'pauze') continue;
+    const f = firmOf(s);
+    if (f) dur.set(f, (dur.get(f) ?? 0) + Math.max(0, (s.end ?? 0) - (s.start ?? 0)));
+  }
+  if (!work) return {};
+  if (!dur.size) return fallback ? { [fallback]: work } : {};
+  const total = [...dur.values()].reduce((a, b) => a + b, 0);
+  const out = {};
+  for (const [f, d] of dur) out[f] = total ? work * (d / total) : work / dur.size;
+  return out;
+}
 
 const KEYS = ['werf', 'atelier', 'verpl', 'work', 'exp', 'open', 'km'];
 const empty = () => ({ werf: 0, atelier: 0, verpl: 0, work: 0, exp: 0, open: 0, km: 0 });
@@ -16,7 +36,7 @@ const empty = () => ({ werf: 0, atelier: 0, verpl: 0, work: 0, exp: 0, open: 0, 
  * label(seg): naam van klant of project voor een regel
  * → { days: [...], weeks: [...], months: [...], years: [...], total }
  */
-export function hoursOverview(days, { from, to, today, rules, dayGoal = 480, label = () => '' }) {
+export function hoursOverview(days, { from, to, today, rules, dayGoal = 480, label = () => '', firm = () => null, defaultFirm = null }) {
   const rows = [];
   for (const date of datesBetween(from, to)) {
     const d = days[date];
@@ -35,6 +55,7 @@ export function hoursOverview(days, { from, to, today, rules, dayGoal = 480, lab
       open: status === 'niet bevestigd' || status === 'ontbreekt' ? 1 : 0,
       start: t?.start ?? null, end: t?.end ?? null,
       projects: [...new Set(segs.map(label).filter(Boolean))].join(', '),
+      byFirm: ok ? splitByFirm(segs, t?.work ?? 0, firm, defaultFirm) : {},
       holiday: holidayName(date) || '',
     };
     if (!row.status && !row.exp && !segs.length) continue; // weekend of feestdag zonder iets
@@ -47,6 +68,8 @@ export function hoursOverview(days, { from, to, today, rules, dayGoal = 480, lab
       const g = map.get(k) ?? { ...make(r.date), ...empty(), pending: 0 };
       for (const x of KEYS) g[x] += r[x];
       g.pending += r.pending;
+      g.byFirm ??= {};
+      for (const [f, v] of Object.entries(r.byFirm ?? {})) g.byFirm[f] = (g.byFirm[f] ?? 0) + v;
       map.set(k, g);
     }
     return [...map.values()];
@@ -58,7 +81,12 @@ export function hoursOverview(days, { from, to, today, rules, dayGoal = 480, lab
   });
   const months = group((date) => date.slice(0, 7), (date) => ({ month: date.slice(0, 7) }));
   const years = group((date) => date.slice(0, 4), (date) => ({ year: Number(date.slice(0, 4)) }));
-  const total = years.reduce((a, y) => { for (const x of KEYS) a[x] += y[x]; a.pending += y.pending; return a; }, { ...empty(), pending: 0 });
+  const total = years.reduce((a, y) => {
+    for (const x of KEYS) a[x] += y[x];
+    a.pending += y.pending;
+    for (const [f, v] of Object.entries(y.byFirm ?? {})) a.byFirm[f] = (a.byFirm[f] ?? 0) + v;
+    return a;
+  }, { ...empty(), pending: 0, byFirm: {} });
   return { days: rows, weeks, months, years, total };
 }
 
@@ -128,6 +156,7 @@ export function outlineRows(ov) {
 
 /** Excel-werkboek (ExcelJS) uit hoursOverview; nieuwste periode bovenaan */
 export function fillWorkbook(wb, ov, name) {
+  const firmed = Object.keys(ov.total?.byFirm ?? {}).length > 0;
   // 1. Overzicht: open- en dichtklappen met + en − (jaar → maand → week → dag)
   // knopjes (+/−) boven de groep: de totaalregel staat boven zijn maanden, weken en dagen
   const ov1 = wb.addWorksheet('Overzicht', {
@@ -175,7 +204,20 @@ export function fillWorkbook(wb, ov, name) {
   ], [...ov.days].reverse().map((d) => ({
     date: DATE_NL(d.date), day: fmtDate(d.date, { weekday: 'short' }), status: d.status || (d.holiday ? d.holiday : ''),
     start: d.start ? localTime(d.start) : '', end: d.end ? localTime(d.end) : '', ...sums(d), projects: d.projects,
-  })), [{ header: 'Klant / project', key: 'projects', width: 40 }]);
+    firm: Object.keys(d.byFirm ?? {}).join(', '),
+  })), [{ header: 'Klant / project', key: 'projects', width: 40 }, ...(firmed ? [{ header: 'Firma', key: 'firm', width: 18 }] : [])]);
+  // per firma: hoeveel uur voor wie, per maand (bv. voor uitgeleende uren)
+  if (firmed) {
+    const pf = wb.addWorksheet('Per firma');
+    pf.columns = wide([{ header: 'Maand', key: 'month', width: 18 }, { header: 'Firma', key: 'firm', width: 22 }, { header: 'Gewerkt (u)', key: 'work', width: 12, style: { numFmt: NUM } }, { header: 'Aandeel', key: 'share', width: 9, style: { numFmt: '0%' } }]);
+    for (const mo of [...ov.months].reverse()) {
+      const list = Object.entries(mo.byFirm ?? {}).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+      for (const [f, v] of list) pf.addRow({ month: MONTH_NL(mo.month), firm: f, work: h(v), share: mo.work ? v / mo.work : 0 });
+    }
+    const tot = Object.entries(ov.total.byFirm ?? {}).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    for (const [f, v] of tot) { const r = pf.addRow({ month: 'Totaal', firm: f, work: h(v), share: ov.total.work ? v / ov.total.work : 0 }); r.font = { bold: true }; }
+    styleHeader(pf);
+  }
   wb.creator = 'Enautec Uren';
   wb.title = name;
   return wb;
@@ -207,7 +249,14 @@ export async function exportHours(ctx, username) {
   const days = {};
   for (const mo of months) Object.assign(days, ctx.store.get(PATHS.reg(mo, username), emptyReg(username, mo)).days ?? {});
   const rules = rulesFrom(ctx.master());
-  const ov = hoursOverview(days, { from, to: t, today: t, rules, dayGoal: rules.dayHours ? rules.dayHours * 60 : 480, label: (s) => labelOf(ctx, s) });
+  const m = ctx.master();
+  const hasFirms = firmsOf(m).length > 0;
+  const ov = hoursOverview(days, {
+    from, to: t, today: t, rules, dayGoal: rules.dayHours ? rules.dayHours * 60 : 480, label: (s) => labelOf(ctx, s),
+    // firma per regel: die van het project (enkel als er firma's ingesteld zijn)
+    firm: (s) => (hasFirms && s.projectId ? firmOfProject(m, s.projectId)?.name ?? null : null),
+    defaultFirm: hasFirms ? firmOfProject(m, null)?.name ?? null : null,
+  });
   const name = (ctx.master().employees ?? []).find((e) => e.username === username && !e.deleted)?.name ?? username;
   const safe = name.replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '');
   await downloadHours(ov, `Uren ${name}`, `Uren_${safe}_${t}.xlsx`);

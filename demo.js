@@ -18,10 +18,17 @@ export async function seedDemo(ctx) {
       r({ id: 'ruben', username: 'ruben', name: 'Ruben', loxone_user: 'Ruben', active: true }),
       r({ id: 'philippe', username: 'philippe', name: 'Philippe', loxone_user: 'Philippe', active: true }),
     ],
+    // vier zelfstandigen, elk een eigen firma (fictieve gegevens)
+    firms: [
+      r({ id: 'fW', name: 'Wouter (demo)', short: 'W', color: '#ff9500', is_default: true, active: true }),
+      r({ id: 'fPJ', name: 'Pieter-Jan (demo)', short: 'PJ', color: '#007aff', active: true }),
+      r({ id: 'fPh', name: 'Philip (demo)', short: 'PH', color: '#34c759', owner: 'philippe', active: true }),
+      r({ id: 'fC', name: 'Cyl (demo)', short: 'C', color: '#af52de', active: true }),
+    ],
     customers: [
-      r({ id: 'cA', name: 'Demo klant Janssens' }),
-      r({ id: 'cB', name: 'Demo bouwbedrijf Peeters' }),
-      r({ id: 'cC', name: 'Demo bakkerij Claes' }),
+      r({ id: 'cA', name: 'Demo klant Janssens', firm_id: 'fW' }),
+      r({ id: 'cB', name: 'Demo bouwbedrijf Peeters', firm_id: 'fPJ' }),
+      r({ id: 'cC', name: 'Demo bakkerij Claes', firm_id: 'fPh' }),
     ],
     sites: [
       site('atelier', 'atelier', 'Atelier Enautec', P.atelier),
@@ -35,7 +42,8 @@ export async function seedDemo(ctx) {
     projects: [
       r({ id: 'p41', code: '2026-041', name: 'Renovatie woning', customer_id: 'cA', site_id: 'sA', active: true }),
       r({ id: 'p52', code: '2026-052', name: 'Nieuwbouw appartementen', customer_id: 'cB', site_id: 'sB', active: true }),
-      r({ id: 'p58', code: '2026-058', name: 'Werfkeet & tijdelijke aansluiting', customer_id: 'cB', site_id: 'sB', active: true }),
+      // klant van Pieter-Jan, maar dit project doet Cyl (firma afwijkend van de klant)
+      r({ id: 'p58', code: '2026-058', name: 'Werfkeet & tijdelijke aansluiting', customer_id: 'cB', site_id: 'sB', firm_id: 'fC', active: true }),
       r({ id: 'p60', code: '2026-060', name: 'Loxone-installatie winkel', customer_id: 'cC', site_id: 'sC', active: true }),
     ],
     articles: [

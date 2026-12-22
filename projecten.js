@@ -11,12 +11,14 @@ import { confirmDialog } from './update.js';
 import { todoItems, waitsForConfirm, selfConfirmed, change as changeTodos, titleOf, detailsOf, notesOrder, openDetail, uploadPhotos, loadPhotos, showPhoto, summarize, STOCK, OFFER } from './todo.js';
 import { projectNeedLines, setProjectNeed, addProjectNeed, needLine, needKey } from './calendar.js';
 import { parseNeedLine } from './needs.js';
+import { firmsOf, firmOfProject, firmTag } from './firms.js';
 
 let tab = 'actueel';      // offerte | actueel | afgerond | stock
 let query = '';
 let openPid = null;       // project dat openstaat (accordeon)
 let doneOpen = false;     // groep "Afgewerkte offertes" open
 let adminMode = false;   // beheer: afgevinkte puntjes en nieuwe projecten bevestigen
+let firmFilter = '';      // enkel projecten van deze firma ('' = alle)
 
 const when = (ts) => (ts ? fmtDate(localDate(ts), { day: 'numeric', month: 'short' }) : '');
 const nameOf = (m, u) => alive(m.employees).find((e) => e.username === u)?.name ?? u ?? '';
@@ -549,6 +551,10 @@ export function renderProjects(el, { ctx, admin = false }) {
   const plannedFrom = new Set(alive(planning.items).filter((x) => x.date >= t0).map((x) => x.projectId));
   const recent = Date.now() - 30 * 86400000;
 
+  // firma's: labeltje en filter zodra er minstens twee zijn
+  const firms = firmsOf(m);
+  const showFirms = firms.length > 1;
+  if (!firms.some((f) => f.id === firmFilter)) firmFilter = '';
   let body = '';
   if (tab === 'stock') {
     const { toOrder, ordered } = stockLists(items, t0);
@@ -571,7 +577,7 @@ export function renderProjects(el, { ctx, admin = false }) {
     // zonder zoeken: enkel projecten waar iets te doen is (puntjes, materiaal, ingepland) of die nieuw zijn
     const relevant = (p) => offer || finished || p.id === openPid || items.some((t) => t.projectId === p.id && !t.confirmed && !isStock(t))
       || projectNeedLines(planning, p.id, { from: t0 }).length || plannedFrom.has(p.id) || (p.created_at ?? 0) > recent;
-    const rows = list.map((p) => ({ id: p.id, label: labelOf(m, p.id), rel: relevant(p), done: offer && !!p.offer_done }));
+    const rows = list.map((p) => ({ id: p.id, label: labelOf(m, p.id), rel: relevant(p), done: offer && !!p.offer_done, firm: firmOfProject(m, p) }));
     const nextPlan = new Map();
     for (const it of alive(planning.items)) if (it.date >= t0 && (!nextPlan.has(it.projectId) || it.date < nextPlan.get(it.projectId))) nextPlan.set(it.projectId, it.date);
     for (const r of rows) { r.conf = adminMode ? toConfirmOf(ctx, r.id) : 0; r.next = nextPlan.get(r.id) ?? null; if (r.conf) r.rel = true; }
@@ -584,12 +590,12 @@ export function renderProjects(el, { ctx, admin = false }) {
       const nn = projectNeedLines(planning, r.id, { from: t0 }).length;
       const nextLbl = r.next ? fmtDate(r.next, { weekday: 'short', day: 'numeric', month: 'short' }) : '';
       const head = `<button type="button" class="todo-head-btn" data-act="fold" aria-expanded="${isOpen}">
-          <span class="todo-pname">${esc(r.label)}</span>${r.conf ? `<i class="nav-badge inline" title="Te bevestigen">${r.conf}</i>` : ''}${r.next ? `<small class="pp-next ${r.next === t0 ? 'today' : ''}" title="Ingepland">📅 ${esc(r.next === t0 ? 'vandaag' : nextLbl)}</small>` : ''}${nn ? `<span class="todo-count" title="Materiaal nodig">🧰 ${nn}</span>` : ''}${nt ? `<span class="todo-count" title="Open puntjes">${nt}</span>` : ''}<span class="chev" aria-hidden="true">›</span></button>`;
+          ${showFirms ? firmTag(r.firm) : ''}<span class="todo-pname">${esc(r.label)}</span>${r.conf ? `<i class="nav-badge inline" title="Te bevestigen">${r.conf}</i>` : ''}${r.next ? `<small class="pp-next ${r.next === t0 ? 'today' : ''}" title="Ingepland">📅 ${esc(r.next === t0 ? 'vandaag' : nextLbl)}</small>` : ''}${nn ? `<span class="todo-count" title="Materiaal nodig">🧰 ${nn}</span>` : ''}${nt ? `<span class="todo-count" title="Open puntjes">${nt}</span>` : ''}<span class="chev" aria-hidden="true">›</span></button>`;
       // beheer: offerte afvinken = afgewerkt (opgemaakt, nog niet verkocht)
       const check = adminMode && offer ? `<input type="checkbox" class="round-check pp-offer-check" data-pp="offer-done" ${r.done ? 'checked' : ''} aria-label="Offerte afgewerkt">` : '';
       const inner = check ? `<div class="pp-offer-head">${check}${head}</div>` : head;
       // beheer: een project of offerte opzij vegen = verwijderen
-      return `<section class="todo-project ${isOpen ? 'open' : ''} ${r.conf ? 'pp-confirm' : ''} ${r.done ? 'pp-offer-done' : ''}" data-project="${esc(r.id)}" data-label="${esc(r.label.toLowerCase())}" data-rel="${r.rel ? 1 : 0}">
+      return `<section class="todo-project ${isOpen ? 'open' : ''} ${r.conf ? 'pp-confirm' : ''} ${r.done ? 'pp-offer-done' : ''}" data-project="${esc(r.id)}" data-label="${esc(r.label.toLowerCase())}" data-rel="${r.rel ? 1 : 0}" data-firm="${esc(r.firm?.id ?? '')}">
         ${adminMode ? `<div class="mat-swipe can-swipe pp-proj-swipe" data-del-project="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Verwijderen</span><span>Verwijderen</span></span><div class="swipe-row">${inner}</div></div>` : inner}
         ${isOpen ? `<div class="pp-panel">${panelHtml(ctx, r.id)}</div>` : ''}
       </section>`;
@@ -611,6 +617,7 @@ export function renderProjects(el, { ctx, admin = false }) {
     ${newCust ? `<a class="pp-newcust" href="#beheer/nieuw"><span class="todo-pname">Nieuwe klanten te bevestigen</span><i class="nav-badge inline">${newCust}</i><span class="chev" aria-hidden="true">›</span></a>` : ''}
     <div class="pp-search">${tab === 'stock' ? '<span class="pp-search-fill"></span>' : `<input type="search" id="ppSearch" class="todo-search" placeholder="🔍 Zoek ${tab === 'offerte' ? 'een offerte' : tab === 'afgerond' ? 'een afgerond project' : 'een project'}…" value="${esc(query)}" autocomplete="off" aria-label="Zoeken">`}
       <button type="button" class="fab-add" id="ppNew" aria-label="${tab === 'offerte' ? 'Nieuwe offerte' : tab === 'stock' ? 'Bij te bestellen toevoegen' : 'Nieuw project'}">+</button></div>
+    ${showFirms && tab !== 'stock' ? `<div class="firm-chips" role="group" aria-label="Firma">${[{ id: '', name: 'Alle' }, ...firms].map((f) => `<button type="button" class="firm-chip ${f.id === firmFilter ? 'on' : ''}" data-firm-filter="${esc(f.id)}">${f.id ? firmTag(f) : ''}${esc(f.name)}</button>`).join('')}</div>` : ''}
     ${body}`;
 
   const redraw = () => renderProjects(el, { ctx, admin });
@@ -618,7 +625,10 @@ export function renderProjects(el, { ctx, admin = false }) {
   const filter = () => {
     const q = query.trim().toLowerCase();
     let shown = 0;
-    el.querySelectorAll('.todo-project').forEach((s) => { const hit = q ? s.dataset.label.includes(q) : s.dataset.rel === '1'; s.hidden = !hit; shown += hit; });
+    el.querySelectorAll('.todo-project').forEach((s) => {
+      const hit = (q ? s.dataset.label.includes(q) : s.dataset.rel === '1') && (!firmFilter || s.dataset.firm === firmFilter);
+      s.hidden = !hit; shown += hit;
+    });
     // afgewerkte offertes: bij zoeken open als er iets in gevonden wordt, anders weg
     const dg = el.querySelector('.pp-done-group');
     if (dg) {
@@ -633,6 +643,11 @@ export function renderProjects(el, { ctx, admin = false }) {
   filter();
   const dg = el.querySelector('.pp-done-group');
   if (dg) dg.querySelector('summary').onclick = () => { doneOpen = !dg.open; };
+  el.querySelectorAll('[data-firm-filter]').forEach((b) => b.onclick = () => {
+    firmFilter = b.dataset.firmFilter;
+    el.querySelectorAll('[data-firm-filter]').forEach((x) => x.classList.toggle('on', x === b));
+    filter();
+  });
   const search = el.querySelector('#ppSearch');
   if (search) search.oninput = () => { query = search.value; filter(); };
 
