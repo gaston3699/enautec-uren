@@ -2,7 +2,7 @@
 import { PATHS, EMPTY_MASTER } from './store.js';
 import { esc, uid, alive, byName, info } from './ui.js';
 import { projectNumber } from './time.js';
-import { firmForNew, firmSelect, firmOfProject } from './firms.js';
+import { firmForNew, firmSelect, firmOfProject, ownFirm, defaultFirm } from './firms.js';
 
 /** Standaard soorten werk (de beheerder kan ze aanpassen bij Beheer → Soorten werk) */
 export const DEFAULT_WORK_TYPES = [
@@ -85,7 +85,11 @@ export const needsConfirm = (ctx) => {
 
 /** Nieuwe klant (enkel de naam; de beheerder vult later aan) */
 export function createCustomer(ctx, name) {
-  const c = { id: uid(), name: String(name).trim(), ...(needsConfirm(ctx) ? { pending: true } : {}), created_by: creator(ctx), created_at: Date.now(), updated: Date.now() };
+  // firma: de eigen firma van wie de klant aanmaakt (enkel bewaard als ze niet de standaardfirma is)
+  const m = ctx.master();
+  const own = ownFirm(m, creator(ctx));
+  const firm = own && own.id !== defaultFirm(m)?.id ? own.id : null;
+  const c = { id: uid(), name: String(name).trim(), ...(needsConfirm(ctx) ? { pending: true } : {}), ...(firm ? { firm_id: firm } : {}), created_by: creator(ctx), created_at: Date.now(), updated: Date.now() };
   ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { (mm.customers ??= []).push(c); });
   return c;
 }

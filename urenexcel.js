@@ -7,6 +7,7 @@ import { localTime, datesBetween, fmtDate, shiftDate, today as todayFn } from '.
 import { weekStart, weekNumber, expectedMinutes, holidayName, shiftMonth, monthDays } from './periods.js';
 import { loadExcelJS, styleHeader } from './export.js';
 import { firmOfProject, firmsOf } from './firms.js';
+import { employeeFirmId } from './roles.js';
 
 /**
  * Gewerkte minuten van een dag verdeeld per firma: naar rato van de duur van de regels met een project.
@@ -255,10 +256,91 @@ export async function exportHours(ctx, username) {
     from, to: t, today: t, rules, dayGoal: rules.dayHours ? rules.dayHours * 60 : 480, label: (s) => labelOf(ctx, s),
     // firma per regel: die van het project (enkel als er firma's ingesteld zijn)
     firm: (s) => (hasFirms && s.projectId ? firmOfProject(m, s.projectId)?.name ?? null : null),
-    defaultFirm: hasFirms ? firmOfProject(m, null)?.name ?? null : null,
+    // dagen zonder project: de eigen firma van de werknemer
+    defaultFirm: hasFirms ? firmsOf(m).find((f) => f.id === employeeFirmId(m, (m.employees ?? []).find((e) => e.username === username)))?.name ?? null : null,
   });
   const name = (ctx.master().employees ?? []).find((e) => e.username === username && !e.deleted)?.name ?? username;
   const safe = name.replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '');
   await downloadHours(ov, `Uren ${name}`, `Uren_${safe}_${t}.xlsx`);
   return ov;
+}
+
+/**
+ * Uren op de projecten van één firma, van iedereen (enkel bevestigde dagen).
+ * regs: { username: { 'YYYY-MM-DD': { status, segments } } }
+ * firmOf(seg) → firmanaam of null; ownOf(username) → firmanaam voor dagen zonder project
+ * → [{ date, username, minutes, projects }], nieuwste eerst
+ */
+export function firmHours(regs, { firm, firmOf, ownOf = () => null, label = () => '', rules }) {
+  const rows = [];
+  for (const [username, days] of Object.entries(regs)) {
+    for (const [date, d] of Object.entries(days ?? {})) {
+      if (d?.status !== 'bevestigd') continue;
+      const segs = d.segments ?? [];
+      if (!segs.length) continue;
+      const minutes = splitByFirm(segs, dayTotals(segs, rules).work, firmOf, ownOf(username))[firm] ?? 0;
+      if (minutes <= 0) continue;
+      const projects = [...new Set(segs.filter((x) => firmOf(x) === firm).map(label).filter(Boolean))].join(', ');
+      rows.push({ date, username, minutes, projects });
+    }
+  }
+  return rows.sort((a, b) => b.date.localeCompare(a.date) || a.username.localeCompare(b.username));
+}
+
+/** Excel "Uren op onze projecten": tabbladen Per maand en Dagen */
+export function fillFirmWorkbook(wb, rows, { firm, nameOf = (u) => u }) {
+  const pm = wb.addWorksheet('Per maand');
+  pm.columns = wide([{ header: 'Maand', key: 'month', width: 18 }, { header: 'Werknemer', key: 'who', width: 20 }, { header: 'Uren', key: 'work', width: 10, style: { numFmt: NUM } }]);
+  const byMonth = new Map();
+  for (const r of rows) {
+    const k = `${r.date.slice(0, 7)}|${r.username}`;
+    byMonth.set(k, (byMonth.get(k) ?? 0) + r.minutes);
+  }
+  for (const [k, v] of [...byMonth].sort((a, b) => b[0].localeCompare(a[0]))) {
+    const [mo, u] = k.split('|');
+    pm.addRow({ month: MONTH_NL(mo), who: nameOf(u), work: h(v) });
+  }
+  const tot = pm.addRow({ month: 'Totaal', who: '', work: h(rows.reduce((t, r) => t + r.minutes, 0)) });
+  tot.font = { bold: true };
+  styleHeader(pm);
+  const dg = wb.addWorksheet('Dagen');
+  dg.columns = wide([{ header: 'Datum', key: 'date', width: 12 }, { header: 'Werknemer', key: 'who', width: 20 }, { header: 'Project', key: 'projects', width: 40 }, { header: 'Uren', key: 'work', width: 10, style: { numFmt: NUM } }]);
+  for (const r of rows) dg.addRow({ date: DATE_NL(r.date), who: nameOf(r.username), projects: r.projects, work: h(r.minutes) });
+  styleHeader(dg);
+  wb.creator = 'Enautec Uren';
+  wb.title = `Uren op projecten van ${firm}`;
+  return wb;
+}
+
+/** Alle bevestigde uren van iedereen op de projecten van één firma ophalen en als Excel downloaden */
+export async function exportFirmHours(ctx, firm) {
+  const t = todayFn();
+  const m = ctx.master();
+  const emps = (m.employees ?? []).filter((e) => !e.deleted);
+  const regs = {};
+  for (const e of emps) {
+    const months = [];
+    for (let mo = startDate(ctx, e.username).slice(0, 7); mo <= t.slice(0, 7); mo = shiftMonth(mo, 1)) months.push(mo);
+    await ensureMonths(ctx, e.username, months);
+    regs[e.username] = {};
+    for (const mo of months) Object.assign(regs[e.username], ctx.store.get(PATHS.reg(mo, e.username), emptyReg(e.username, mo)).days ?? {});
+  }
+  const firmName = (id) => firmsOf(m).find((f) => f.id === id)?.name ?? null;
+  const rows = firmHours(regs, {
+    firm: firm.name, rules: rulesFrom(m), label: (x) => labelOf(ctx, x),
+    firmOf: (x) => (x.projectId ? firmOfProject(m, x.projectId)?.name ?? null : null),
+    ownOf: (u) => firmName(employeeFirmId(m, emps.find((e) => e.username === u))),
+  });
+  const ExcelJS = await loadExcelJS();
+  const wb = fillFirmWorkbook(new ExcelJS.Workbook(), rows, { firm: firm.name, nameOf: (u) => emps.find((e) => e.username === u)?.name ?? u });
+  const buf = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `Uren_op_projecten_${firm.name.replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '')}_${t}.xlsx`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  return rows;
 }

@@ -34,10 +34,17 @@ export function firmOfProject(m, project) {
   return defaultFirm(m);
 }
 
+/** Eigen firma van een werknemer: waarvan hij de zelfstandige is, anders zijn werkgever */
+export function ownFirm(m, username) {
+  if (!username) return null;
+  const e = alive(m.employees).find((x) => x.username === username);
+  return firmsOf(m).find((f) => f.owner === username) ?? (e?.firm_id ? firmsOf(m).find((f) => f.id === e.firm_id) : null) ?? null;
+}
+
 /** Firma voor een nieuw project: die van de klant, anders de eigen firma van wie het aanmaakt, anders de standaardfirma */
 export function firmForNew(m, { customerId = null, username = null } = {}) {
   const c = customerId ? (m.customers ?? []).find((x) => x.id === customerId) : null;
-  return byId(m, c?.firm_id) ?? (username ? firmsOf(m).find((f) => f.owner === username) : null) ?? defaultFirm(m);
+  return byId(m, c?.firm_id) ?? ownFirm(m, username) ?? defaultFirm(m);
 }
 
 /** Korte naam: de afkorting, anders de beginletters (bv. "Pieter-Jan" → "PJ") */

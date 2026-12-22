@@ -14,9 +14,10 @@ export async function seedDemo(ctx) {
   const master = {
     ...EMPTY_MASTER(),
     employees: [
-      r({ id: 'tomas', username: 'tomas', name: 'Tomas', loxone_user: 'Tomas', active: true }),
-      r({ id: 'ruben', username: 'ruben', name: 'Ruben', loxone_user: 'Ruben', active: true }),
-      r({ id: 'philippe', username: 'philippe', name: 'Philippe', loxone_user: 'Philippe', active: true }),
+      // tomas: ontwikkelaar ("Bekijk als"); ruben: werknemer bij Wouter; philippe: beheerder van zijn eigen firma
+      r({ id: 'tomas', username: 'tomas', name: 'Tomas', loxone_user: 'Tomas', active: true, is_admin: true, is_developer: true, firm_id: 'fW' }),
+      r({ id: 'ruben', username: 'ruben', name: 'Ruben', loxone_user: 'Ruben', active: true, firm_id: 'fW' }),
+      r({ id: 'philippe', username: 'philippe', name: 'Philippe', loxone_user: 'Philippe', active: true, is_admin: true, firm_id: 'fPh' }),
     ],
     // vier zelfstandigen, elk een eigen firma (fictieve gegevens)
     firms: [

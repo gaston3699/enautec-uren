@@ -14,7 +14,8 @@ import { esc, alive, byName, projectLabel, toast, sha256, copyText, info, iosGro
 import { seedDemo } from './demo.js';
 import { initUpdates, confirmDialog } from './update.js';
 import { ensureMonths, openDays, openDaysButton, yearHtml, agendaPast } from './report.js';
-import { exportHours } from './urenexcel.js';
+import { exportHours, exportFirmHours } from './urenexcel.js';
+import { seesEmployee } from './roles.js';
 import { initCombos } from './combo.js';
 import { renderProjects } from './projecten.js';
 import { planningHtml, NAV_APPS, defaultNav, AGENDA_VIEWS, visibleDays } from './calendar.js';
@@ -493,8 +494,11 @@ function setNav(active) {
   if (adminView) {
     const grp = String(active).split(':')[1] ?? 'agenda';
     const c = admin.counts();
+    // offertes en facturatie: enkel de hoofdbeheerder (een firmabeheerder ziet ze niet)
+    const main = admin.role().main;
     const items = [['beheer/planning', 'Agenda', '🗓️', 'agenda', 0], ['beheer/todo', 'Projecten', '📁', 'projecten', c.projecten],
-      ['beheer/offertes', 'Offertes', '📝', 'offertes', 0], ['beheer/export', 'Facturatie', '🧾', 'facturatie', 0], ['beheer/instellingen', 'Instellingen', '⚙', 'instellingen', c.instellingen]];
+      ...(main ? [['beheer/offertes', 'Offertes', '📝', 'offertes', 0], ['beheer/export', 'Facturatie', '🧾', 'facturatie', 0]] : []),
+      ['beheer/instellingen', 'Instellingen', '⚙', 'instellingen', c.instellingen]];
     $nav.innerHTML = items.map(([href, label, icon, k, n]) => `<a href="#${href}" class="${k === grp ? 'active' : ''}"><span aria-hidden="true">${icon}</span>${label}${dot(n)}</a>`).join('');
     $nav.hidden = false;
   } else {
@@ -1178,10 +1182,13 @@ async function viewYear(date) {
   await ensureMonths(ctx, me, months);
   const box = $main.querySelector('#yearBox');
   if (!box || location.hash !== here) return;
-  const emps = isAdminEmployee() ? alive(ctx.master().employees).filter((e) => e.username !== me).sort(byName) : [];
+  // beheerder: ook de uren van zijn eigen mensen; firmabeheerder ook "Uren op onze projecten" (van iedereen)
+  const role = isAdminEmployee() ? admin.role() : null;
+  const emps = role ? alive(ctx.master().employees).filter((e) => e.username !== me && seesEmployee(ctx.master(), role, e)).sort(byName) : [];
+  const firmOpt = role && !role.all ? `<option value="__firm">Uren op projecten van ${esc(role.firm.name)}</option>` : '';
   box.innerHTML = openDaysButton(ctx, me) + yearHtml(ctx, me, year)
-    + `<section class="card center xlsx-hours"><p class="row center"><button type="button" class="btn secondary" data-act="hours-xlsx">⬇ ${emps.length ? 'Uren naar Excel' : 'Al mijn uren naar Excel'}</button>
-      ${emps.length ? `<select data-hours-of aria-label="Uren van"><option value="${esc(me)}">Mijn uren</option>${emps.map((e) => `<option value="${esc(e.username)}">${esc(e.name ?? e.username)}</option>`).join('')}</select>` : ''}
+    + `<section class="card center xlsx-hours"><p class="row center"><button type="button" class="btn secondary" data-act="hours-xlsx">⬇ ${emps.length || firmOpt ? 'Uren naar Excel' : 'Al mijn uren naar Excel'}</button>
+      ${emps.length || firmOpt ? `<select data-hours-of aria-label="Uren van"><option value="${esc(me)}">Mijn uren</option>${emps.map((e) => `<option value="${esc(e.username)}">${esc(e.name ?? e.username)}</option>`).join('')}${firmOpt}</select>` : ''}
       ${info('Eén Excel-bestand met al je uren sinds je begon: tabbladen Jaren, Maanden, Weken en Dagen. Enkel bevestigde dagen tellen mee bij Gewerkt; niet bevestigde uren staan in een aparte kolom.')}</p></section>`;
   box.querySelector('[data-act=hours-xlsx]').onclick = async (e) => {
     const who = box.querySelector('[data-hours-of]')?.value || me;
@@ -1189,8 +1196,13 @@ async function viewYear(date) {
     const old = e.target.textContent;
     e.target.textContent = 'Excel maken…';
     try {
-      const ov = await exportHours(ctx, who);
-      toast(`Excel gemaakt: ${fmtHours(ov.total.work)} gewerkt${ov.total.open ? `, ${ov.total.open} dag(en) nog open` : ''}`, 'ok');
+      if (who === '__firm') {
+        const rows = await exportFirmHours(ctx, role.firm);
+        toast(`Excel gemaakt: ${fmtHours(rows.reduce((t, r) => t + r.minutes, 0))} op projecten van ${role.firm.name}`, 'ok');
+      } else {
+        const ov = await exportHours(ctx, who);
+        toast(`Excel gemaakt: ${fmtHours(ov.total.work)} gewerkt${ov.total.open ? `, ${ov.total.open} dag(en) nog open` : ''}`, 'ok');
+      }
     } catch (err) { toast(err.message || 'Excel maken mislukt', 'err'); }
     e.target.disabled = false;
     e.target.textContent = old;

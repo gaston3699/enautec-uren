@@ -9,12 +9,13 @@ import { tariffsView, pricesView, foldersView } from './prijzen.js';
 import { invoiceView, postCalcView, toInvoiceView } from './factuur.js';
 import { offersView } from './offerte.js';
 import { workTypesOf, DEFAULT_WORK_TYPES, LOAD_WORK_TYPE, similarTo, workTypeOptions, newProjectDialog } from './projects.js';
-import { todoToConfirm, todoItems } from './todo.js';
+import { todoToConfirm, todoItems, waitsForConfirm } from './todo.js';
 import { weekStart, weekNumber, monthDays, shiftMonth, isoDay, holidayName } from './periods.js';
 import { planningHtml, visibleDays, needOf, LEAVE, enableChipDrag, projectNeedLines, setProjectNeed, addProjectNeed, copyPlanned, nextWorkday } from './calendar.js';
 import { renderProjects } from './projecten.js';
 import { confirmDialog } from './update.js';
-import { FIRM_COLORS, firmsOf, firmTag } from './firms.js';
+import { FIRM_COLORS, firmsOf, firmTag, defaultFirm, firmOfProject } from './firms.js';
+import { adminRole, canSetDeveloper, viewAs, setViewAs, seesEmployee, ownsProject, ownsCustomer, canOpenTab } from './roles.js';
 import { trackHtml, dayTotals } from './report.js';
 import { hue } from './calendar.js';
 import { esc, uid, alive, byName, projectLabel, toast, copyText, sha256, personPickHtml, info, fold, iosGroup, iosRow, matRowHtml, matAddHtml, wireSwipe, dropFile, listFilterHtml, LIST_SEARCH_MIN } from './ui.js';
@@ -39,7 +40,7 @@ const SITE_TYPES = { klant: 'Klant / werf', atelier: 'Atelier', leverancier: 'Le
 const ENTITIES = {
   employees: {
     title: 'Werknemers', newLabel: 'Nieuwe werknemer',
-    help: 'Iedereen opent dezelfde link (de app) en meldt zich aan met gebruikersnaam en wachtwoord. Geef bij een nieuwe werknemer een startwachtwoord (min. 8 tekens); de werknemer kan het zelf wijzigen bij Meer. "Nieuw wachtwoord" leeg laten = ongewijzigd; een nieuw wachtwoord meldt die werknemer overal af. "Loxone-gebruiker" = exact dezelfde naam als in Loxone Config. Een beheerder is ook gewoon werknemer, maar kan via de knop "Beheer" bovenaan ook het beheer openen.',
+    help: 'Iedereen opent dezelfde link (de app) en meldt zich aan met gebruikersnaam en wachtwoord. Geef bij een nieuwe werknemer een startwachtwoord (min. 8 tekens); de werknemer kan het zelf wijzigen bij Meer. "Nieuw wachtwoord" leeg laten = ongewijzigd; een nieuw wachtwoord meldt die werknemer overal af. "Loxone-gebruiker" = exact dezelfde naam als in Loxone Config. Een beheerder is ook gewoon werknemer, maar kan via de knop "Beheer" bovenaan ook het beheer openen. Firma (werkgever): een beheerder met een firma beheert enkel die firma; de beheerder van de standaardfirma is hoofdbeheerder. Ontwikkelaar: ziet alles en kan met "Bekijk als" het beheer van elke firma testen.',
     fields: [
       { k: 'name', label: 'Naam', req: true },
       { k: 'username', label: 'Gebruikersnaam', req: true, help: 'kleine letters, bv. ruben' },
@@ -49,6 +50,8 @@ const ENTITIES = {
       { k: 'is_admin', label: 'Beheerder', type: 'bool', def: false },
       { k: 'no_confirm_projects', label: 'Nieuwe projecten zonder bevestiging', type: 'bool', def: false, noList: true, help: 'enkel voor een beheerder: projecten en klanten die hij aanmaakt hoeven niet meer bevestigd te worden' },
       { k: 'own_material', label: 'Eigen materiaal (zelfstandige)', type: 'bool', def: false, noList: true, help: 'bij gebruikt materiaal een vinkje "eigen materiaal": dat rekent hij zelf aan' },
+      { k: 'firm_id', label: 'Firma (werkgever)', type: 'select', options: (m) => firmsOf(m), help: 'bij welke firma hij hoort; een beheerder met een firma beheert enkel die firma' },
+      { k: 'is_developer', label: 'Ontwikkelaar', type: 'bool', def: false, help: 'ziet in het beheer alles en kan wisselen met "Bekijk als"' },
       { k: 'has_password', label: 'Wachtwoord', type: 'bool', def: false, noForm: true },
       { k: 'active', label: 'Actief', type: 'bool' },
     ],
@@ -150,15 +153,15 @@ const fieldValue = (f, row, m) => {
     if (row.lat == null) return `<span class="pill warn">${row.geo === 'niet gevonden' ? 'adres niet gevonden' : 'ontbreekt'}</span>`;
     return `<a href="https://www.google.com/maps?q=${row.lat},${row.lon}" target="_blank" rel="noopener">kaart</a>${row.geo === 'straat' ? ' <span class="pill warn" title="Enkel de straat werd gevonden, niet het huisnummer">controleer</span>' : ''}${row.overlap && row.active === false ? ` <span class="pill warn" title="Zelfde plaats als ${esc(row.overlap)}: deze zone staat uit">= ${esc(row.overlap)}</span>` : ''}`;
   }
-  if (f.type === 'select') return esc(f.options(m).find((o) => o.id === row[f.k])?.name ?? '');
+  if (f.type === 'select') { const v = f.value ? f.value(row) : row[f.k]; return esc(f.options(m, row).find((o) => o.id === v)?.name ?? ''); }
   return esc(row[f.k] ?? '');
 };
 
 function fieldInput(f, row, m) {
-  const v = row?.[f.k];
+  const v = f.value ? f.value(row) : row?.[f.k];
   if (f.type === 'bool') return `<input type="checkbox" class="ios-switch" name="${f.k}" ${boolOf(v, f) ? 'checked' : ''}>`;
   if (f.type === 'select') {
-    return `<select name="${f.k}" ${f.req ? 'required' : ''}><option value="">—</option>${f.options(m).map((o) => `<option value="${esc(o.id)}" ${o.id === v ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`;
+    return `<select name="${f.k}" ${f.req ? 'required' : ''}><option value="">—</option>${f.options(m, row).map((o) => `<option value="${esc(o.id)}" ${o.id === v ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`;
   }
   if (f.type === 'coords') {
     return `<span class="row"><input name="coords" placeholder="leeg = zelf opzoeken bij het adres" value="${row?.lat != null ? `${row.lat}, ${row.lon}` : ''}"><button type="button" class="secondary" data-act="lookup">Zoek bij adres</button><button type="button" class="secondary" data-act="here">Mijn locatie</button></span>`;
@@ -190,6 +193,24 @@ export class Admin {
     return !!(this.ctx.serverUrl() && this.ctx.adminHeaders());
   }
 
+  /** Rol in het beheer (ontwikkelaar, hoofdbeheerder of firmabeheerder), met "Bekijk als" van de ontwikkelaar */
+  role() {
+    const username = this.ctx.hasOwn?.() ? this.ctx.me?.()?.username ?? null : null;
+    return adminRole(this.ctx.master(), username, { view: viewAs() });
+  }
+
+  /** Ontwikkelaar: keuzelijst "Bekijk als" bovenaan het beheer */
+  viewAsBar() {
+    const role = this.role();
+    const firms = firmsOf(this.ctx.master());
+    // firmabeheerder: enkel een regel met de eigen firma
+    if (!role.developer && !role.all) return `<div class="viewas-bar"><label><span>Beheer van</span>${firmTag(role.firm)}<b>${esc(role.firm.name)}</b></label></div>`;
+    if (!role.developer || !firms.length) return '';
+    const main = defaultFirm(this.ctx.master());
+    return `<div class="viewas-bar ${role.viewing ? 'on' : ''}"><label><span>🛠 Bekijk als${info('Enkel voor de ontwikkelaar: het beheer tonen zoals de beheerder van die firma het ziet. "Alles" = alles zien, zoals ontwikkelaar. Geldt enkel op dit toestel.')}</span>
+      <select data-viewas aria-label="Bekijk als"><option value="">Alles (ontwikkelaar)</option>${firms.map((f) => `<option value="${esc(f.id)}" ${role.firm?.id === f.id ? 'selected' : ''}>${esc(f.name)}${f.id === main?.id ? ' (hoofdbeheer)' : ''}</option>`).join('')}</select></label></div>`;
+  }
+
   /** Groep (balk onderaan) van een tabblad: agenda, projecten, facturatie of instellingen */
   groupOf(tab) {
     if (['overzicht', 'planning'].includes(tab)) return 'agenda';
@@ -202,7 +223,11 @@ export class Admin {
   /** Rode bolletjes: wat nog bevestigd moet worden per groep */
   counts() {
     // nieuwe klanten en projecten staan nu bij Projecten (niet meer bij Instellingen)
-    return { projecten: todoToConfirm(this.ctx) + this.pendingCount(), instellingen: this.msAlert?.level === 'err' ? 1 : 0 };
+    const role = this.role();
+    const m = this.ctx.master();
+    const todos = role.all ? todoToConfirm(this.ctx)
+      : todoItems(this.ctx).filter((t) => { const p = m.projects.find((x) => x.id === t.projectId); return waitsForConfirm(this.ctx, t) && (p ? ownsProject(m, role, p) : role.main); }).length;
+    return { projecten: todos + this.pendingCount(), instellingen: role.main && this.msAlert?.level === 'err' ? 1 : 0 };
   }
 
   /** Waarschuwing van OneDrive (koppeling weg, geheim vervalt) ophalen; ververst de bolletjes */
@@ -241,7 +266,19 @@ export class Admin {
       : ['prijzen', 'bijlage', 'nacalculatie', 'tefactureren'].includes(tab) ? `<a class="ios-back" href="#beheer/export"><span aria-hidden="true">‹</span> Facturatie</a><h1 class="page-title">${titles[tab]}</h1>`
       : tab === 'offertes' && subId ? '<a class="ios-back" href="#beheer/offertes"><span aria-hidden="true">‹</span> Offertes</a>'
       : titles[tab] && (tab === 'export' || tab === 'offertes') ? `<h1 class="page-title">${titles[tab]}</h1>` : ''}<div id="adminView"></div>`;
+    el.insertAdjacentHTML('afterbegin', this.viewAsBar());
+    el.querySelector('[data-viewas]')?.addEventListener('change', (e) => {
+      setViewAs(e.target.value);
+      toast(e.target.value ? `Je bekijkt het beheer als ${e.target.selectedOptions[0].text}` : 'Je ziet weer alles', 'ok');
+      this.ctx.refreshNav?.();
+      this.render(el, tab, subId);
+    });
     const view = el.querySelector('#adminView');
+    // firmabeheerder: facturatie, offertes en de algemene instellingen zijn enkel voor de hoofdbeheerder
+    if (!canOpenTab(this.role(), tab)) {
+      view.innerHTML = `<section class="card"><h2>Enkel voor de hoofdbeheerder</h2><p class="muted">Dit deel van het beheer (facturatie, offertes en de algemene instellingen) is enkel voor ${esc(defaultFirm(this.ctx.master())?.name ?? 'de hoofdbeheerder')}.</p><p><a href="#beheer/planning">Naar de agenda ›</a></p></section>`;
+      return;
+    }
     const fn = {
       overzicht: this.overview, nieuw: this.review, badges: this.badgesView, planning: this.planning, toestellen: this.devices,
       leveranciers: (v) => this.badgeGroupView(v, 'leverancier'), andere: (v) => this.badgeGroupView(v, 'andere'), export: this.exportView, instellingen: this.settings,
@@ -260,13 +297,29 @@ export class Admin {
   /** Projecten (beheer): zelfde scherm als de werknemer; wat te bevestigen is staat rood bovenaan */
   projectsView(view) {
     view.innerHTML = '<div class="pp-root"></div>';
-    renderProjects(view.firstElementChild, { ctx: this.ctx, admin: true });
+    const role = this.role();
+    const m = this.ctx.master();
+    renderProjects(view.firstElementChild, {
+      ctx: this.ctx, admin: true, main: role.main,
+      ...(role.all ? {} : { owns: (p) => ownsProject(this.ctx.master(), role, p), ownsCustomer: (c) => ownsCustomer(m, role, c) }),
+    });
   }
 
   // ---------- Stamgegevens ----------
   entity(view, name, edit = null) {
-    const ent = ENTITIES[name];
-    if (!ent) { view.innerHTML = '<p>Onbekend tabblad.</p>'; return; }
+    const base = ENTITIES[name];
+    if (!base) { view.innerHTML = '<p>Onbekend tabblad.</p>'; return; }
+    // firmabeheerder: enkel de klanten en projecten van de eigen firma; firma kiezen uit de eigen (of de huidige)
+    const role = this.role();
+    const scoped = !role.all && (name === 'customers' || name === 'projects');
+    const curFirm = (r) => (!r ? role.firm?.id : name === 'projects' ? firmOfProject(this.ctx.master(), r)?.id : r.firm_id || defaultFirm(this.ctx.master())?.id);
+    const ent = !scoped ? base : {
+      ...base,
+      fields: base.fields.map((f) => (f.k !== 'firm_id' ? f : {
+        ...f, req: true, value: curFirm,
+        options: (mm, r) => firmsOf(mm).filter((x) => x.id === role.firm.id || x.id === curFirm(r)),
+      })),
+    };
     // eerste keer: de standaard soorten werk in de stamgegevens zetten, zodat ze aanpasbaar zijn
     if (name === 'workTypes' && !(this.ctx.master().workTypes ?? []).length) {
       this.ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { mm.workTypes = DEFAULT_WORK_TYPES.map((w) => ({ ...w, active: true, updated: Date.now() })); });
@@ -276,7 +329,7 @@ export class Admin {
       this.ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { mm.workTypes = [...(mm.workTypes ?? []), { ...LOAD_WORK_TYPE, active: true, updated: Date.now() }]; });
     }
     const m = this.ctx.master();
-    const rows = alive(m[name]).sort(byName);
+    const rows = alive(m[name]).filter((r) => !scoped || (name === 'customers' ? ownsCustomer(m, role, r) : ownsProject(m, role, r))).sort(byName);
     // alles dichtgeklapt; open blijft open als je een ander deel opent (geen accordeon)
     view.innerHTML = `
       <section class="card fold-card">
@@ -294,7 +347,9 @@ export class Admin {
         <tbody>${rows.map((r) => `<tr>${ent.fields.filter((f) => !f.noList).map((f) => `<td>${fieldValue(f, r, m)}</td>`).join('')}
           <td class="actions"><button class="link" data-edit="${esc(r.id)}">Wijzig</button><button class="link danger" data-del="${esc(r.id)}">Verwijder</button></td></tr>`).join('')}</tbody></table></div>`, { extra: String(rows.length) })}
       </section>
-      ${name === 'customers' ? `<section class="card fold-card" id="importCard">${fold('ent-customers-import', `Klanten importeren${info('Kies een Excel- (.xlsx) of CSV-bestand met kolommen zoals Naam, Adres, Postcode, Gemeente, Telefoonnummer, BTW-nummer (bv. de export uit de boekhouding). Bestaande klanten (zelfde btw-nummer of naam) worden bijgewerkt, niet dubbel gemaakt. Per klant met adres maakt de app een locatie en zoekt ze de coördinaten op.')}`, `
+      ${name === 'customers' ? `<section class="card fold-card" id="importCard">${fold('ent-customers-import', `Klanten importeren${info('Kies een Excel- (.xlsx) of CSV-bestand met kolommen zoals Naam, Adres, Postcode, Gemeente, Telefoonnummer, BTW-nummer (bv. de export uit de boekhouding). Bestaande klanten (zelfde btw-nummer of naam) worden bijgewerkt, niet dubbel gemaakt. Per klant met adres maakt de app een locatie en zoekt ze de coördinaten op. Nieuwe klanten krijgen de gekozen firma; bestaande klanten houden hun firma.')}`, `
+        ${role.all && firmsOf(m).length > 1 ? `<label class="import-firm"><span>Firma voor nieuwe klanten</span><select id="importFirm">${firmsOf(m).map((f) => `<option value="${esc(f.id)}" ${f.id === defaultFirm(m)?.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>`
+          : !role.all ? `<p class="muted small">Nieuwe klanten komen bij <b>${esc(role.firm.name)}</b>.</p>` : ''}
         <label class="drop-zone" id="importDrop"><span>📄 Sleep hier je Excel- of CSV-bestand, of <u>kies een bestand</u></span><input type="file" id="importFile" hidden accept=".xlsx,.csv,text/csv"></label>
         <div id="importOut"></div>`)}</section>` : ''}
       ${name === 'sites' ? '<div id="geoBox"></div>' : ''}`;
@@ -322,6 +377,9 @@ export class Admin {
         rec.id = rec.username;
       }
       if (name === 'sites' && rec.type === 'thuis' && !rec.employee_id) return err('Kies de werknemer bij een thuisadres.');
+      if (name === 'employees' && !!rec.is_developer !== boolOf(edit?.is_developer, { def: false }) && !canSetDeveloper(m, this.role())) {
+        return err('Enkel de ontwikkelaar kan het vinkje "Ontwikkelaar" wijzigen.');
+      }
       if (name === 'sites') {
         const coordsText = form.elements.coords.value.trim();
         if (rec.lat != null && coordsText !== (edit?.lat != null ? `${edit.lat}, ${edit.lon}` : '')) {
@@ -601,15 +659,17 @@ export class Admin {
   // ---------- Te bevestigen: nieuwe klanten en projecten van werknemers ----------
   pendingCount() {
     const m = this.ctx.master();
-    return alive(m.customers).filter((c) => c.pending).length + alive(m.projects).filter((p) => p.pending).length;
+    const role = this.role();
+    return alive(m.customers).filter((c) => c.pending && ownsCustomer(m, role, c)).length + alive(m.projects).filter((p) => p.pending && ownsProject(m, role, p)).length;
   }
 
   review(view) {
     const m = this.ctx.master();
     const emps = alive(m.employees);
     const who = (r) => `${esc(emps.find((e) => e.username === r.created_by)?.name ?? r.created_by ?? 'onbekend')}${r.created_at ? ` · ${esc(fmtDate(localDateOf(r.created_at), { day: 'numeric', month: 'short' }))}` : ''}`;
-    const pc = alive(m.customers).filter((c) => c.pending).sort(byName);
-    const pp = alive(m.projects).filter((p) => p.pending).sort(byName);
+    const role = this.role();
+    const pc = alive(m.customers).filter((c) => c.pending && ownsCustomer(m, role, c)).sort(byName);
+    const pp = alive(m.projects).filter((p) => p.pending && ownsProject(m, role, p)).sort(byName);
     const okCust = alive(m.customers).filter((c) => !c.pending).sort(byName);
     const okProj = alive(m.projects).filter((p) => !p.pending);
     const custOpts = (sel) => alive(m.customers).sort(byName).map((c) => `<option value="${esc(c.id)}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}${c.pending ? ' (nieuw)' : ''}</option>`).join('');
@@ -813,6 +873,10 @@ export class Admin {
     const C = { name: col(/^naam/), street: col(/^(adres|straat)/), postcode: col(/^post/), city: col(/^(gemeente|plaats|stad|woonplaats)/), phone: col(/^(telefoon|tel|gsm)/), vat: col(/^(btw|vat|ondernemingsnummer)/) };
     const vatKey = (v) => norm(v).replace(/[^0-9a-z]/gi, '').toUpperCase();
     const m = this.ctx.master();
+    // firma voor nieuwe klanten: de gekozen (ontwikkelaar/hoofdbeheerder) of de eigen firma; standaardfirma = niets bewaren
+    const role = this.role();
+    const pickFirm = role.all ? view.querySelector('#importFirm')?.value || null : role.firm?.id ?? null;
+    const newFirm = pickFirm && pickFirm !== defaultFirm(m)?.id ? pickFirm : null;
     const existing = alive(m.customers);
     const items = [];
     const skipped = [];
@@ -833,6 +897,8 @@ export class Admin {
       const match = (rec.vat && existing.find((c) => c.vat && vatKey(c.vat) === vatKey(rec.vat)))
         || existing.find((c) => c.name.trim().toLowerCase() === rec.name.toLowerCase())
         || items.find((x) => x.rec.name.toLowerCase() === rec.name.toLowerCase())?.match;
+      // firmabeheerder: een klant van een andere firma niet aanpassen
+      if (match && !ownsCustomer(m, role, match)) { skipped.push(`${rec.name}: klant van een andere firma, niet aangepast`); continue; }
       items.push({ rec, match });
     }
     const nNew = items.filter((x) => !x.match).length;
@@ -848,7 +914,7 @@ export class Admin {
         mm.customers = mm.customers ?? [];
         for (const { rec, match } of items) {
           let cust = match && mm.customers.find((c) => c.id === match.id);
-          if (!cust) { cust = { id: uid() }; mm.customers.push(cust); }
+          if (!cust) { cust = { id: uid(), ...(newFirm ? { firm_id: newFirm } : {}) }; mm.customers.push(cust); }
           for (const [k, v] of Object.entries(rec)) if (v || !cust[k]) cust[k] = v || cust[k] || '';
           cust.updated = Date.now();
           const id = this.customerSite(mm, cust);
@@ -934,7 +1000,8 @@ export class Admin {
   async overview(view) {
     const date = this.date;
     const m = this.ctx.master();
-    const emps = alive(m.employees).filter((e) => e.active !== false).sort(byName);
+    const role = this.role();
+    const emps = alive(m.employees).filter((e) => e.active !== false && seesEmployee(m, role, e)).sort(byName);
     view.innerHTML = `<h1 class="page-title">Agenda</h1>
       <nav class="subtabs" aria-label="Weergave"><a href="#beheer/overzicht" class="active">Dag</a><a href="#beheer/planning" data-pv="week">Week</a><a href="#beheer/planning" data-pv="maand">Maand</a></nav>
       <section class="card"><div class="datebar">
@@ -944,6 +1011,7 @@ export class Admin {
       <nav class="ov-who" id="ovWho" aria-label="Dag van"></nav>
       <div id="ovOwn"></div><div id="ovDay"></div>
       <section class="card fold-card" id="ovTable"><p class="muted">Laden…</p></section>
+      <div id="ovLent"></div>
       <div id="ovBadges"></div>`;
     // naar week of maand van deze dag
     view.querySelectorAll('[data-pv]').forEach((a) => a.onclick = () => { this.planView = a.dataset.pv; this.planDate = this.date; });
@@ -988,9 +1056,12 @@ export class Admin {
   async _refreshOverview(view, pull) {
     const date = this.date;
     const m = this.ctx.master();
-    const emps = alive(m.employees).filter((e) => e.active !== false).sort(byName);
+    const role = this.role();
+    const everyone = alive(m.employees).filter((e) => e.active !== false).sort(byName);
+    // firmabeheerder: enkel de eigen mensen; de anderen enkel in "Ingeleend" (uren op de eigen projecten)
+    const emps = everyone.filter((e) => seesEmployee(m, role, e));
     const month = date.slice(0, 7);
-    if (pull) await this.ctx.store.sync([PATHS.master, PATHS.planning, ...emps.map((e) => PATHS.reg(month, e.username))]);
+    if (pull) await this.ctx.store.sync([PATHS.master, PATHS.planning, ...everyone.map((e) => PATHS.reg(month, e.username))]);
     // ook nog niet bevestigde dagen tonen: het voorstel van gsm en badges (van de server)
     let raws = {};
     let rawErr = '';
@@ -1044,8 +1115,9 @@ export class Admin {
     view.querySelectorAll('[data-emp]').forEach((tr) => tr.onclick = () => pick(tr.dataset.emp === me ? '' : tr.dataset.emp, true));
     // Was er een werknemer gekozen? Die dag ook bijwerken (de scrollpositie blijft behouden)
     if (this.openEmp) showDay(this.openEmp, false);
+    view.querySelector('#ovLent').innerHTML = role.all ? '' : this.lentHtml(m, role, everyone.filter((e) => !seesEmployee(m, role, e)), date, raws);
 
-    if (this.hasServer()) {
+    if (this.hasServer() && role.main) {
       try {
         const unknown = await this.server('/api/admin/badges/unknown');
         if (unknown.length) {
@@ -1054,6 +1126,27 @@ export class Admin {
         }
       } catch { /* niet erg */ }
     }
+  }
+
+  /** Ingeleend: uren van mensen van een andere firma op de projecten van deze firma (die dag) */
+  lentHtml(m, role, others, date, raws) {
+    const rows = [];
+    for (const e of others) {
+      const st = dayState(this.ctx, e.username, date, raws[e.username]);
+      const proj = (x) => m.projects.find((p) => p.id === x.projectId);
+      const segs = (st.segments ?? []).filter((x) => x.kind !== 'pauze' && proj(x) && ownsProject(m, role, proj(x)));
+      const min = segs.reduce((t, x) => t + Math.max(0, (x.end - x.start) / 60000), 0);
+      if (!min) continue;
+      const names = [...new Set(segs.map((x) => projectLabel(m.projects.find((p) => p.id === x.projectId), m)))];
+      rows.push({ e, st, min, names });
+    }
+    if (!rows.length) return '';
+    const ok = (st) => st.status === 'bevestigd';
+    return `<section class="card fold-card">${fold('ov-lent', `Ingeleend${info(`Mensen van een andere firma die vandaag op een project van ${role.firm.name} werkten: enkel die uren. De rest van hun dag zie je niet.`)}`, `
+      <div class="table-wrap"><table><thead><tr><th>Werknemer</th><th>Status</th><th>Project</th><th>Uren</th></tr></thead><tbody>
+      ${rows.map(({ e, st, min, names }) => `<tr><td>${esc(e.name)}</td><td>${ok(st) ? '<span class="pill ok">Bevestigd</span>' : '<span class="pill warn">Nog niet bevestigd</span>'}</td>
+        <td>${names.map(esc).join('<br>')}</td><td>${fmtHours(min)}${ok(st) ? '' : ' <small class="muted">voorstel</small>'}</td></tr>`).join('')}
+      </tbody></table></div>`, { open: true, extra: fmtHours(rows.reduce((t, r) => t + r.min, 0)) })}</section>`;
   }
 
   // ---------- Planning ----------
@@ -1587,6 +1680,21 @@ export class Admin {
     // zoals Instellingen op de iPhone: lijst met rijen, tik = subpagina met terugknop
     const page = this.setPage ?? '';
     const host = (() => { try { return new URL(this.ctx.serverUrl()).host; } catch { return 'niet ingesteld'; } })();
+    const role = this.role();
+    if (!page && !role.main) {
+      // firmabeheerder: eigen instellingen, en enkel de klanten en projecten van de eigen firma
+      const own = this.ctx.hasOwn?.();
+      view.innerHTML = `<h1 class="page-title">Instellingen</h1>
+        ${own ? '<div id="ownSettings"></div><h2 class="section-title">Beheer</h2>' : ''}
+        ${iosGroup([
+          iosRow({ icon: '👤', color: '#007aff', label: 'Klanten', value: String(alive(m.customers).filter((c) => ownsCustomer(m, role, c)).length), href: '#beheer/customers' }),
+          iosRow({ icon: '🏗', color: '#ff9500', label: 'Projecten', value: String(alive(m.projects).filter((p) => ownsProject(m, role, p)).length), href: '#beheer/projects' }),
+        ], { header: `Gegevens van ${esc(role.firm.name)}` })}
+        <p class="muted small center">De algemene instellingen (werknemers, verbindingen, regels, tarieven, …) zijn enkel voor de hoofdbeheerder.</p>`;
+      this.ctx.ownSettings?.(view.querySelector('#ownSettings'));
+      return;
+    }
+    if (page && !role.main) { this.setPage = ''; return this.settings(view); }
     if (!page) {
       const cnt = (list) => String(alive(list).length);
       // bovenaan de eigen instellingen (zoals bij de werknemer), daaronder het beheer

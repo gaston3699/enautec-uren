@@ -19,6 +19,8 @@ let openPid = null;       // project dat openstaat (accordeon)
 let doneOpen = false;     // groep "Afgewerkte offertes" open
 let adminMode = false;   // beheer: afgevinkte puntjes en nieuwe projecten bevestigen
 let firmFilter = '';      // enkel projecten van deze firma ('' = alle)
+let ownsFn = null;        // beheer van een firma: enkel de projecten waarvoor dit true geeft
+let mainMode = true;      // hoofdbeheerder: ook de facturatie per project
 
 const when = (ts) => (ts ? fmtDate(localDate(ts), { day: 'numeric', month: 'short' }) : '');
 const nameOf = (m, u) => alive(m.employees).find((e) => e.username === u)?.name ?? u ?? '';
@@ -90,7 +92,7 @@ function panelHtml(ctx, pid) {
   if (pid === OFFER) return todoSectionHtml(ctx, pid, { key: `p-${pid}` });
   return `<div class="pp-top">${isOffer(p) ? '<span></span>' : `<p class="pp-billing muted small">${p?.billing === 'offerte' ? '📄 Op offerte' : '🕒 In regie'}</p>`}
       <span class="row">${adminMode && p?.pending ? '<button type="button" class="primary small" data-pp="proj-confirm">✔ Project bevestigen</button>' : ''}<button type="button" class="link small" data-pp="proj-edit">✎ Aanpassen</button></span></div>
-    ${adminMode && !isOffer(p) && p?.billing !== 'offerte' && ctx.officeDrive?.() ? `<p class="pp-billed muted small" data-billed="${esc(pid)}">🧾 Facturatie laden…</p>` : ''}
+    ${adminMode && mainMode && !isOffer(p) && p?.billing !== 'offerte' && ctx.officeDrive?.() ? `<p class="pp-billed muted small" data-billed="${esc(pid)}">🧾 Facturatie laden…</p>` : ''}
     ${isDone(p) ? `<p class="pp-done-info muted small">✓ Afgerond${p.done_at ? ` op ${esc(when(p.done_at))}` : ''}</p>` : ''}
     ${needSectionHtml(ctx, pid, { key: `p-${pid}` })}
     ${todoSectionHtml(ctx, pid, { key: `p-${pid}` })}
@@ -541,19 +543,22 @@ async function loadBilled(ctx, el) {
 
 // ---------- Het tabblad Projecten ----------
 
-export function renderProjects(el, { ctx, admin = false }) {
+export function renderProjects(el, { ctx, admin = false, owns = null, main = true, ownsCustomer: ownsCust = null }) {
   adminMode = admin;
+  ownsFn = admin ? owns : null;
+  mainMode = !admin || main;
   const m = ctx.master();
   const t0 = today();
   const items = todoItems(ctx);
   const planning = ctx.planning();
-  const projects = alive(m.projects).filter((p) => (tab === 'afgerond' ? isDone(p) && !isOffer(p) : !isDone(p)));
+  // beheer van een firma: enkel de eigen projecten
+  const projects = alive(m.projects).filter((p) => (tab === 'afgerond' ? isDone(p) && !isOffer(p) : !isDone(p)) && (!ownsFn || ownsFn(p)));
   const plannedFrom = new Set(alive(planning.items).filter((x) => x.date >= t0).map((x) => x.projectId));
   const recent = Date.now() - 30 * 86400000;
 
   // firma's: labeltje en filter zodra er minstens twee zijn
   const firms = firmsOf(m);
-  const showFirms = firms.length > 1;
+  const showFirms = firms.length > 1 && !ownsFn;
   if (!firms.some((f) => f.id === firmFilter)) firmFilter = '';
   let body = '';
   if (tab === 'stock') {
@@ -612,7 +617,7 @@ export function renderProjects(el, { ctx, admin = false }) {
   }
 
   // beheer: nieuwe klanten (en projecten) van werknemers bevestigen of samenvoegen, bovenaan Actueel
-  const newCust = adminMode && tab === 'actueel' ? alive(m.customers).filter((c) => c.pending).length : 0;
+  const newCust = adminMode && tab === 'actueel' ? alive(m.customers).filter((c) => c.pending && (!ownsFn || ownsCust?.(c))).length : 0;
   el.innerHTML = `<nav class="subtabs pp-tabs" aria-label="Soort">${[['actueel', '🏗️ Actueel'], ['offerte', '📄 Offerte'], ['afgerond', '✓ Afgerond'], ['stock', '🛒 Stock']].map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
     ${newCust ? `<a class="pp-newcust" href="#beheer/nieuw"><span class="todo-pname">Nieuwe klanten te bevestigen</span><i class="nav-badge inline">${newCust}</i><span class="chev" aria-hidden="true">›</span></a>` : ''}
     <div class="pp-search">${tab === 'stock' ? '<span class="pp-search-fill"></span>' : `<input type="search" id="ppSearch" class="todo-search" placeholder="🔍 Zoek ${tab === 'offerte' ? 'een offerte' : tab === 'afgerond' ? 'een afgerond project' : 'een project'}…" value="${esc(query)}" autocomplete="off" aria-label="Zoeken">`}
@@ -620,7 +625,7 @@ export function renderProjects(el, { ctx, admin = false }) {
     ${showFirms && tab !== 'stock' ? `<div class="firm-chips" role="group" aria-label="Firma">${[{ id: '', name: 'Alle' }, ...firms].map((f) => `<button type="button" class="firm-chip ${f.id === firmFilter ? 'on' : ''}" data-firm-filter="${esc(f.id)}">${f.id ? firmTag(f) : ''}${esc(f.name)}</button>`).join('')}</div>` : ''}
     ${body}`;
 
-  const redraw = () => renderProjects(el, { ctx, admin });
+  const redraw = () => renderProjects(el, { ctx, admin, owns, main, ownsCustomer: ownsCust });
   // zoeken: zonder zoekterm enkel de relevante projecten, met zoekterm alles wat past
   const filter = () => {
     const q = query.trim().toLowerCase();
