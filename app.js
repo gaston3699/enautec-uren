@@ -10,7 +10,7 @@ import { renderDay, emptyReg, rulesFrom } from './day.js';
 import { Admin } from './admin.js';
 import { summarize } from './engine.js';
 import { today, shiftDate, fmtDate, isDate, fmtHours } from './time.js';
-import { esc, alive, byName, projectLabel, toast, sha256, copyText, info, iosGroup, iosRow, iosPageHead, initials, queryWords, hasWords } from './ui.js';
+import { esc, alive, byName, projectLabel, toast, sha256, copyText, copyBox, info, iosGroup, iosRow, iosPageHead, initials, queryWords, hasWords } from './ui.js';
 import { seedDemo } from './demo.js';
 import { initUpdates, confirmDialog } from './update.js';
 import { ensureMonths, openDays, openDaysButton, yearHtml, agendaPast } from './report.js';
@@ -628,7 +628,7 @@ function viewInstall() {
     viewInstall();
   });
   $main.querySelectorAll('[data-copy]').forEach((b) => b.onclick = async () => {
-    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = '✔ Link gekopieerd'; } catch { prompt('Kopieer deze link:', b.dataset.copy); }
+    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = '✔ Link gekopieerd'; } catch { copyBox(b.dataset.copy, 'Kopieer deze link'); }
   });
 }
 
@@ -929,8 +929,8 @@ async function viewLogin(message = '') {
       if (fu) fu.hidden = isOther;
     };
     sel.onchange = other;
-    $main.querySelector('[data-act=forgetuser]')?.addEventListener('click', () => {
-      if (!sel.value || !confirm(`${sel.selectedOptions[0].textContent} uit de lijst op dit toestel verwijderen?`)) return;
+    $main.querySelector('[data-act=forgetuser]')?.addEventListener('click', async () => {
+      if (!sel.value || !(await confirmDialog({ title: 'Uit de lijst verwijderen?', text: `${sel.selectedOptions[0].textContent} uit de lijst op dit toestel verwijderen?`, ok: 'Verwijderen' }))) return;
       forgetUser(sel.value);
       if (device()?.username === sel.value) lsSet(DEVICE, null);
       viewLogin();
@@ -1369,7 +1369,7 @@ function moreRootHtml(base) {
 function wireMoreRoot(root) {
   const appUrl = moreInfo().appUrl;
   const cp = root.querySelector('[data-act=copylink]');
-  if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(appUrl); toast('Link gekopieerd', 'ok'); } catch { prompt('Kopieer deze link:', appUrl); } };
+  if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(appUrl); toast('Link gekopieerd', 'ok'); } catch { copyBox(appUrl, 'Kopieer deze link'); } };
   const sh = root.querySelector('[data-act=sharelink]');
   if (sh) sh.onclick = () => navigator.share({ title: 'Enautec Uren', text: 'De app Enautec Uren:', url: appUrl }).catch(() => {});
 }
@@ -1442,13 +1442,13 @@ async function viewMore(sub = '', { admin: inAdmin = false } = {}) {
   $main.querySelectorAll('[data-theme-pick]').forEach((b) => b.onclick = () => { setPref('theme', b.dataset.themePick || null); viewMore(sub, { admin: inAdmin }); });
   $main.querySelectorAll('[data-nav-pick]').forEach((b) => b.onclick = () => { setPref('nav', b.dataset.navPick); toast('Bewaard', 'ok'); viewMore(sub, { admin: inAdmin }); });
   const on = (sel, fn) => { const el = $main.querySelector(sel); if (el) el.onclick = fn; };
-  on('[data-act=signout]', () => {
-    if (store.dirtyPaths().length && !confirm('Er zijn nog wijzigingen die niet bewaard zijn in de opslag. Toch afmelden?')) return;
-    if (confirm('Afmelden op dit toestel? Daarna kan je (of een collega) je opnieuw aanmelden.')) signOut();
+  on('[data-act=signout]', async () => {
+    if (store.dirtyPaths().length && !(await confirmDialog({ title: 'Niet alles bewaard', text: 'Er zijn nog wijzigingen die niet bewaard zijn in de opslag. Toch afmelden?', ok: 'Toch afmelden', danger: true }))) return;
+    if (await confirmDialog({ title: 'Afmelden?', text: 'Afmelden op dit toestel? Daarna kan je (of een collega) je opnieuw aanmelden.', ok: 'Afmelden' })) signOut();
   });
   on('[data-act=sync]', async () => { rawCache.clear(); await syncNow(); toast(store.status === 'ok' ? 'Gesynchroniseerd' : store.lastError || 'Synchroniseren niet gelukt', store.status === 'ok' ? 'ok' : 'err'); });
-  $main.querySelector('[data-act=testreset]')?.addEventListener('click', () => {
-    if (!confirm('Alle testgegevens in deze browser wissen?')) return;
+  $main.querySelector('[data-act=testreset]')?.addEventListener('click', async () => {
+    if (!(await confirmDialog({ title: 'Testgegevens wissen?', text: 'Alle testgegevens in deze browser wissen?', ok: 'Wissen', danger: true }))) return;
     Object.keys(localStorage).filter((k) => k.startsWith('enautec.')).forEach((k) => localStorage.removeItem(k));
     location.href = location.pathname;
   });
@@ -1482,7 +1482,7 @@ async function viewMore(sub = '', { admin: inAdmin = false } = {}) {
       box.innerHTML = `${sessionsHtml(list)}<p><button class="secondary" data-act="pickdev">Ander toestel kiezen voor deze browser</button></p>`;
       box.querySelector('[data-act=pickdev]').onclick = async () => { await ensureDevice({ force: true }); loadMySessions(); };
       box.querySelectorAll('[data-revoke]').forEach((b) => b.onclick = async () => {
-        if (!confirm('Dit toestel afmelden?')) return;
+        if (!(await confirmDialog({ title: 'Toestel afmelden?', text: 'Dit toestel afmelden?', ok: 'Afmelden', danger: true }))) return;
         await fetch(`${server}/api/sessions/${b.dataset.revoke}`, { method: 'DELETE', headers: { Authorization: `Bearer ${dev.session}` } });
         loadMySessions();
       });

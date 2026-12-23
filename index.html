@@ -716,6 +716,7 @@ span.of-l-desc { padding-bottom: 8px; }
 .pp-need-row.done .pp-need-text { color: var(--muted); text-decoration: line-through; }
 .pp-top { display: flex; justify-content: space-between; align-items: center; }
 .pp-need-text { font-size: 15px; }
+.mat input.pp-need-text { text-align: left; padding-left: 2px !important; } /* aanpasbaar: tik erop om de omschrijving te wijzigen */
 .photo.mini { width: 30px; height: 30px; border-radius: 6px; display: inline-block; vertical-align: middle; }
 .pp-cam { cursor: pointer; font-size: 18px; opacity: .7; padding: 0 4px; margin: 0; }
 .pp-used-add { display: flex; align-items: center; }
@@ -848,6 +849,15 @@ body.admin-mode #nav a { font-size: 10px; min-width: 0; white-space: nowrap; }
 .mat-photo-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0 2px; }
 .mat-photo-list .photo.mini { width: 48px; height: 48px; border-radius: 8px; }
 .mat-photo-add .need-plus { font-size: 12px; }
+/* planning, Inplannen: per gekozen dag wie al ingepland is en wie vrij is */
+.plan-who { list-style: none; margin: 8px 0 4px; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.plan-who:empty { display: none; }
+.plan-who li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.plan-who b { min-width: 3.2em; }
+.pw-busy { background: var(--fill, var(--surface2)); border-radius: 6px; padding: 1px 7px; }
+.pw-free { color: var(--muted); }
+/* materiaal zonder koppeling met de prijslijst: voorstellen openen */
+.mat .mat-link { grid-column: 1 / -1; justify-self: start; background: none; border: 0; box-shadow: none; padding: 0 4px 6px; min-height: 0; font-size: 13px; font-weight: 600; color: var(--red-text); cursor: pointer; }
 .blk-mat > b.small { display: block; margin-bottom: 2px; }
 .mat-proj-group { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 .mat-proj-group:first-of-type { border-top: 0; padding-top: 0; }
@@ -1235,6 +1245,9 @@ button, .btn { border-radius: 12px; font-weight: 600; border: none; transition: 
 button:active:not(:disabled), .btn:active { transform: scale(.97); opacity: .85; }
 .primary { background: var(--ink); color: var(--ink-on); }
 .primary:hover { background: var(--ink); color: var(--ink-on); opacity: .9; }
+/* bevestigen van iets dat je niet zomaar terugdraait (verwijderen, afmelden, ontkoppelen): rode knop zoals op de iPhone */
+.primary.danger-btn, .primary.danger-btn:hover { background: var(--red); color: #fff; }
+.modal textarea[readonly] { width: 100%; font-size: 14px; }
 .secondary { background: var(--fill); color: var(--fg); border: none; }
 .secondary:hover { background: var(--fill-strong); border: none; }
 .link { font-weight: 600; }

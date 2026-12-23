@@ -468,7 +468,8 @@ async function editorView(view, ctx, { book, store, drive, folders }, id) {
       <section class="card"><div class="row spread"><h2>${esc(offer.kind)} ${esc(offer.number)}${offer.version > 1 ? `-${offer.version}` : ''}</h2>
           <select data-of="status" data-native class="of-status of-st-${esc(offer.status)}" aria-label="Status">${Object.entries(STATUSES).map(([k, v]) => `<option value="${k}" ${offer.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
         <div class="form-grid">
-          <label style="grid-column:1/-1"><span>Klant</span><select data-of="customerId" aria-label="Klant"><option value="">— kies een klant —</option>${customers.map((x) => `<option value="${esc(x.id)}" ${x.id === offer.customerId ? 'selected' : ''}>${esc(x.name)}${x.city ? ` · ${esc(x.city)}` : ''}</option>`).join('')}<option value="__new">＋ Nieuwe klant…</option></select></label>
+          <label style="grid-column:1/-1"><span>Klant</span><span class="sel-plus"><select data-of="customerId" aria-label="Klant"><option value="">— kies een klant —</option>${customers.map((x) => `<option value="${esc(x.id)}" ${x.id === offer.customerId ? 'selected' : ''}>${esc(x.name)}${x.city ? ` · ${esc(x.city)}` : ''}</option>`).join('')}</select>
+            <button type="button" class="round-plus" data-act="new-cust" aria-label="Nieuwe klant toevoegen" title="Nieuwe klant">+</button></span></label>
           ${newCust ? `<div class="row" style="grid-column:1/-1"><input id="ofNewCust" placeholder="Naam van de nieuwe klant" autocomplete="off" aria-label="Naam van de nieuwe klant" style="flex:1"><button type="button" class="primary small" data-act="add-cust">Toevoegen</button><button type="button" class="link small" data-act="cancel-cust">Annuleren</button></div>` : ''}
           ${c ? `<p class="muted small" style="grid-column:1/-1;margin:0">${esc([c.street, [c.postcode, c.city].filter(Boolean).join(' '), c.vat ? `btw ${c.vat}` : ''].filter(Boolean).join(' · ') || 'Nog geen adres: vul het aan bij Instellingen → Klanten.')}</p>` : ''}
           <label style="grid-column:1/-1"><span>Onderwerp</span><input data-of="subject" value="${esc(offer.subject)}" placeholder="bv. Nieuw verdeelbord 250A – prismaset" autocomplete="off"></label>
@@ -591,7 +592,6 @@ async function editorView(view, ctx, { book, store, drive, folders }, id) {
     const t = e.target;
     const k = t.dataset.of;
     if (k === 'customerId') {
-      if (t.value === '__new') { newCust = true; redraw(); view.querySelector('#ofNewCust')?.focus(); return; }
       offer.customerId = t.value || null; save(); redraw(); return;
     }
     if (k === 'status') { offer.status = t.value; t.className = `of-status of-st-${t.value}`; saveNow(); return; }
@@ -647,6 +647,8 @@ async function editorView(view, ctx, { book, store, drive, folders }, id) {
       offer.sections.push({ title: '', text: '' }); save(); redraw();
     } else if (act === 'del-sec') {
       offer.sections.splice(Number(b.dataset.k), 1); save(); redraw();
+    } else if (act === 'new-cust') {
+      newCust = true; redraw(); view.querySelector('#ofNewCust')?.focus();
     } else if (act === 'add-cust') {
       const name = view.querySelector('#ofNewCust').value.trim();
       if (!name) return toast('Typ de naam van de klant.', 'err');

@@ -331,8 +331,26 @@ if (typeof document !== 'undefined') {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePop(); });
 }
 
-export async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); toast('Gekopieerd'); } catch { prompt('Kopieer deze tekst:', text); }
+export async function copyText(text, done = 'Gekopieerd') {
+  try { await navigator.clipboard.writeText(text); toast(done, 'ok'); } catch { copyBox(text); }
+}
+
+/** Kopiëren lukt niet (oudere browser): de tekst geselecteerd in een venster, zelf kopiëren */
+export function copyBox(text, title = 'Kopieer deze tekst') {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="cbTitle">
+    <h2 id="cbTitle">${esc(title)}</h2>
+    <textarea rows="3" readonly>${esc(text)}</textarea>
+    <p class="muted small">Houd de tekst ingedrukt (of Ctrl+C) en kies Kopiëren.</p>
+    <div class="row modal-actions"><button class="primary" data-a="ok">Klaar</button></div></div>`;
+  const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.closest('[data-a=ok]')) close(); });
+  document.addEventListener('keydown', onKey);
+  document.body.append(wrap);
+  const ta = wrap.querySelector('textarea');
+  ta.focus(); ta.select();
 }
 
 export async function sha256(text) {

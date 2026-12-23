@@ -12,7 +12,7 @@ function showUpdateBar(on) {
 }
 
 /** Bevestigingsvenster in de stijl van de app; geeft true/false terug */
-export function confirmDialog({ title, text, ok = 'OK', cancel = 'Annuleren' }) {
+export function confirmDialog({ title, text, ok = 'OK', cancel = 'Annuleren', danger = false }) {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-backdrop';
@@ -21,7 +21,7 @@ export function confirmDialog({ title, text, ok = 'OK', cancel = 'Annuleren' }) 
       <p>${esc(text)}</p>
       <div class="row modal-actions">
         <button class="secondary" data-a="cancel">${esc(cancel)}</button>
-        <button class="primary" data-a="ok">${esc(ok)}</button>
+        <button class="primary${danger ? ' danger-btn' : ''}" data-a="ok">${esc(ok)}</button>
       </div></div>`;
     const done = (v) => { wrap.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
     const onKey = (e) => { if (e.key === 'Escape') done(false); };

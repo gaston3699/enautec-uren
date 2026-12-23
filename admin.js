@@ -440,12 +440,12 @@ export class Admin {
       if (name === 'employees') {
         const me = this.ctx.me();
         if (me?.username === rec.username && me.isAdmin && !rec.is_admin && !this.ctx.adminKey()
-          && !confirm('Je neemt je eigen beheerrecht af. Daarna kan je het beheer op dit toestel niet meer openen. Doorgaan?')) return;
+          && !(await confirmDialog({ title: 'Eigen beheerrecht afnemen?', text: 'Daarna kan je het beheer op dit toestel niet meer openen.', ok: 'Ja, afnemen', danger: true }))) return;
         // wachtwoord en beheerrecht worden door de server bewaakt: eerst daar bewaren (wachtwoord nooit in de opslag)
         const password = rec.password;
         delete rec.password;
         if (password && password.length < 8) return err('Het wachtwoord moet minstens 8 tekens lang zijn.');
-        if (password && edit && !confirm(`Nieuw wachtwoord instellen voor ${rec.name}? Die wordt dan op al zijn/haar toestellen afgemeld.`)) return;
+        if (password && edit && !(await confirmDialog({ title: 'Nieuw wachtwoord instellen?', text: `${rec.name} wordt dan op al zijn of haar toestellen afgemeld.`, ok: 'Instellen' }))) return;
         if (this.hasServer()) {
           try {
             const out = await this.server(`/api/admin/employees/${encodeURIComponent(rec.username)}`, {
@@ -526,7 +526,7 @@ export class Admin {
         const problem = employeeDeleteError(m, role, rows.find((r) => r.id === id));
         if (problem) { toast(problem, 'err'); return; }
       }
-      if (!confirm('Verwijderen? Tip: vink liever "Actief" uit, dan blijft de geschiedenis kloppen.')) return;
+      if (!(await confirmDialog({ title: 'Verwijderen?', text: 'Tip: zet liever "Actief" uit, dan blijft de geschiedenis kloppen.', ok: 'Verwijderen', danger: true }))) return;
       this.ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => {
         const r = mm[name].find((x) => x.id === id);
         if (r) Object.assign(r, { deleted: true, updated: Date.now() });
@@ -680,19 +680,19 @@ export class Admin {
           ${fold(`grp-${group}-unknown`, 'Onbekend (laatste 2 maanden)', `<div class="table-wrap"><table><thead><tr><th>Naam / code</th><th>Meldingen</th><th></th></tr></thead><tbody>
             ${unknown.map(([id]) => `<tr><td>${esc(id)}</td><td class="small">${last(id)}</td><td class="actions"><button class="link" data-add="${esc(id)}">+ ${LABEL[0]}</button></td></tr>`).join('')}
           </tbody></table></div>`, { extra: String(unknown.length) })}</section>` : ''}`;
-      view.querySelector('#grpForm').onsubmit = (e) => {
+      view.querySelector('#grpForm').onsubmit = async (e) => {
         e.preventDefault();
         const id = e.target.elements.id.value.trim();
         if (!id) return;
         const other = g[id] && g[id] !== group;
-        if (other && !confirm(`"${id}" staat nu bij ${g[id] === 'leverancier' ? 'Leveranciers' : 'Andere'}. Verplaatsen naar ${LABEL[0]}?`)) return;
+        if (other && !(await confirmDialog({ title: 'Verplaatsen?', text: `"${id}" staat nu bij ${g[id] === 'leverancier' ? 'Leveranciers' : 'Andere'}. Verplaatsen naar ${LABEL[0]}?`, ok: 'Verplaatsen' }))) return;
         setGroup(id, group);
         toast(`"${id}" toegevoegd`, 'ok');
         draw();
       };
       view.querySelectorAll('[data-add]').forEach((b) => b.onclick = () => { setGroup(b.dataset.add, group); toast(`"${b.dataset.add}" toegevoegd`, 'ok'); draw(); });
-      view.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => {
-        if (!confirm(`"${b.dataset.rm}" verwijderen? De meldingen staan dan terug bij onbekend.`)) return;
+      view.querySelectorAll('[data-rm]').forEach((b) => b.onclick = async () => {
+        if (!(await confirmDialog({ title: 'Verwijderen?', text: `"${b.dataset.rm}" verwijderen? De meldingen staan dan terug bij onbekend.`, ok: 'Verwijderen', danger: true }))) return;
         setGroup(b.dataset.rm, null);
         draw();
       });
@@ -770,7 +770,7 @@ export class Admin {
         const target = val('target');
         if (!target) return toast('Kies eerst met wie je wil samenvoegen.', 'err');
         const tName = kind === 'projects' ? projectLabel(m.projects.find((x) => x.id === target), m) : m.customers.find((x) => x.id === target)?.name;
-        if (!confirm(`"${box.querySelector('b').textContent}" samenvoegen met "${tName}"? Alle uren, materiaal en planning gaan naar "${tName}".`)) return;
+        if (!(await confirmDialog({ title: 'Samenvoegen?', text: `"${box.querySelector('b').textContent}" samenvoegen met "${tName}"? Alle uren, materiaal en planning gaan naar "${tName}".`, ok: 'Samenvoegen' }))) return;
         btn.disabled = true;
         try {
           const n = await this.mergeInto(kind, id, target);
@@ -1027,7 +1027,7 @@ export class Admin {
         }).join('')}</div>` : '<p class="muted">Geen aangemelde toestellen.</p>';
         box.querySelectorAll('[data-revoke]').forEach((b) => b.onclick = async () => {
           const g = all[Number(b.dataset.revoke)];
-          if (!confirm(`${g.name} afmelden op ${g.os}${g.sessions.length > 1 ? ` (${g.sessions.length} browsers)` : ''}?`)) return;
+          if (!(await confirmDialog({ title: 'Toestel afmelden?', text: `${g.name} afmelden op ${g.os}${g.sessions.length > 1 ? ` (${g.sessions.length} browsers)` : ''}?`, ok: 'Afmelden', danger: true }))) return;
           for (const s of g.sessions) {
             try { await this.server(`/api/admin/sessions/${s.id}`, { method: 'DELETE' }); } catch (e) { toast(e.message, 'err'); }
           }
@@ -1222,7 +1222,7 @@ export class Admin {
       <div id="plCal"></div></div>
       <section class="card plan-panel">
         <h2>Inplannen${info('Tik de dagen aan in de kalender, kies het project en de werknemers en tik op Inplannen. Werkt iemand maar een deel van die dagen mee, selecteer dan enkel die dagen en plan hem apart in. Een dag kiezen: tik op de datum (het bolletje eronder wordt rood). Iets aanpassen dat al ingepland is (ander project, iemand bijzetten of weghalen)? Tik op het blokje. Uitplannen: veeg het blokje opzij.')}</h2>
-        <div class="plan-sel"><b id="plSelText"></b>
+        <div class="plan-sel"><b id="plSelText"></b><ul class="plan-who" id="plSelWho"></ul>
           <div class="row"><button type="button" class="secondary small" data-act="workdays">Werkdagen in beeld</button>
           <button type="button" class="secondary small" data-act="clear">Selectie wissen</button>
           <button type="button" class="secondary small" data-act="copyweek" title="De planning van de week in beeld (van de aangevinkte personen) ook in de week erna zetten">📋 Week kopiëren → volgende week</button></div></div>
@@ -1471,6 +1471,16 @@ export class Admin {
       const d = days();
       view.querySelector('#plSelText').textContent = !d.length ? 'Nog geen dagen gekozen: tik op een datum.'
         : `${d.length} dag${d.length === 1 ? '' : 'en'}: ${d.map((x) => fmtDate(x, { weekday: 'short', day: 'numeric', month: 'short' })).join(', ')}`;
+      // per gekozen dag: wie staat er al ingepland (en waar), en wie is nog vrij
+      const firstName = (u) => (emps.find((e) => e.username === u)?.name ?? u).split(' ')[0];
+      const where = (pid) => (pid === LEAVE ? 'verlof' : projectLabel(m.projects.find((p) => p.id === pid), m).split(' · ')[0] || '?');
+      const planned = alive(this.ctx.planning().items);
+      view.querySelector('#plSelWho').innerHTML = d.length && d.length <= 7 ? d.map((x) => {
+        const busy = new Map();
+        for (const p of planned.filter((it) => it.date === x)) busy.set(p.username, [...new Set([...(busy.get(p.username) ?? []), where(p.projectId)])]);
+        const free = emps.filter((e) => !busy.has(e.username));
+        return `<li><b>${esc(fmtDate(x, { weekday: 'short', day: 'numeric' }))}</b>${[...busy].map(([u, w]) => `<span class="pw-busy">${esc(firstName(u))} · ${esc(w.join(', '))}</span>`).join('')}${free.length ? `<span class="pw-free">vrij: ${free.map((e) => esc(firstName(e.username))).join(', ')}</span>` : ''}</li>`;
+      }).join('') : '';
     };
     drawCal();
     refreshPast();
@@ -1860,13 +1870,13 @@ export class Admin {
     });
     view.querySelector('[data-act=gconnect]')?.addEventListener('click', () => this.ctx.connectGoogle('A').catch((e) => toast(e.message, 'err')));
     view.querySelector('[data-act=gdisconnect]')?.addEventListener('click', async () => {
-      if (!confirm('Google Drive ontkoppelen? Niemand kan dan nog uren bewaren tot je opnieuw koppelt. De bestanden in Google Drive blijven bestaan.')) return;
+      if (!(await confirmDialog({ title: 'Google Drive ontkoppelen?', text: 'Niemand kan dan nog uren bewaren tot je opnieuw koppelt. De bestanden in Google Drive blijven bestaan.', ok: 'Ontkoppelen', danger: true }))) return;
       try { await this.ctx.disconnectGoogle('A'); toast('Ontkoppeld'); } catch (e) { toast(e.message, 'err'); }
       this.settings(view);
     });
     view.querySelector('[data-act=msconnect]')?.addEventListener('click', () => this.ctx.connectMs().catch((e) => toast(e.message, 'err')));
     view.querySelector('[data-act=msdisconnect]')?.addEventListener('click', async () => {
-      if (!confirm('OneDrive ontkoppelen? De bestanden in OneDrive en Google Drive blijven bestaan.')) return;
+      if (!(await confirmDialog({ title: 'OneDrive ontkoppelen?', text: 'De bestanden in OneDrive en Google Drive blijven bestaan.', ok: 'Ontkoppelen', danger: true }))) return;
       try { await this.ctx.disconnectMs(); toast('OneDrive ontkoppeld'); } catch (e) { toast(e.message, 'err'); }
       this.settings(view);
     });

@@ -879,6 +879,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     if (!editingConfirmed) saveDay(ctx, username, date, { pauseSet: true });
   }
   let pausesOk = false;
+  let emptyOk = false; // "Toch bevestigen" gekozen voor een dag zonder blokken
 
   function setRowPause(mem, minutes) {
     const list = mem.map((k) => segs[k]).sort((a, b) => a.start - b.start);
@@ -945,10 +946,41 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   function matHtml(m, i, dayProj = []) {
     const dis = readonly ? 'disabled' : '';
     const label = (id) => esc(projectLabel(master.projects.find((p) => p.id === id), master) || '?');
+    // zonder koppeling met de prijslijst, maar er zijn voorstellen gevonden (zie linkLater)
+    const hits = !readonly && !m.code && !m.articleId ? linkHits.get((m.description ?? '').trim()) : 0;
     // één regel per artikel; wissen door naar links of rechts te vegen (zie wireSwipe)
     return matRowHtml({ desc: m.description, qty: m.qty, unit: m.unit, list: 'artikels', idx: i, readonly, own: ownMat ? !!m.own : null,
-      extra: m.projectId ? '' : `<select class="mat-proj bad" data-native data-mf="projectId" aria-label="Project" ${dis}>
-        <option value="">— kies het project —</option>${dayProj.map((id) => `<option value="${esc(id)}">${label(id)}</option>`).join('')}</select>` });
+      extra: `${m.projectId ? '' : `<select class="mat-proj bad" data-native data-mf="projectId" aria-label="Project" ${dis}>
+        <option value="">— kies het project —</option>${dayProj.map((id) => `<option value="${esc(id)}">${label(id)}</option>`).join('')}</select>`}${hits
+        ? `<button type="button" class="mat-link" data-act="mat-link">🔗 Koppelen aan een artikel (${hits >= 20 ? '20+' : hits} gevonden)</button>` : ''}` });
+  }
+
+  /**
+   * Artikels die zonder prijslijst ingegeven werden (bv. offline): opnieuw zoeken als er verbinding is.
+   * Precies dezelfde omschrijving → meteen gekoppeld; anders een knop om uit de voorstellen te kiezen.
+   */
+  const linkHits = new Map(); // omschrijving → aantal voorstellen (eigen artikels en prijslijst)
+  async function linkLater() {
+    if (readonly || navigator.onLine === false || !ctx.catalogSearch) return;
+    let changed = false; let hint = false;
+    for (const m of material) {
+      const d = (m.description ?? '').trim();
+      if (d.length < 2 || m.code || m.articleId || linkHits.has(d)) continue;
+      const hits = await ctx.catalogSearch(d).catch(() => null);
+      if (!el.isConnected) return;
+      if (!hits) continue; // server niet bereikbaar: later opnieuw
+      const own = articles.filter((a) => hasWords(`${a.code ?? ''} ${a.name}`, queryWords(d)));
+      const sameOwn = own.find((a) => plain(a.name) === plain(d));
+      const same = hits.find((x) => plain(x.desc) === plain(d));
+      linkHits.set(d, sameOwn || same ? 0 : own.length + hits.length);
+      if (sameOwn) { Object.assign(m, { description: sameOwn.name, articleId: sameOwn.id, unit: m.unit || sameOwn.unit || '' }); changed = true; }
+      else if (same) { Object.assign(m, { code: same.code, supplier: same.supplier, catalogDesc: same.desc, unit: m.unit || same.unit || '' }); changed = true; }
+      else if (own.length + hits.length) hint = true;
+    }
+    if (changed) persistMaterial();
+    // niet hertekenen terwijl iemand aan het typen is (de knop verschijnt dan bij de volgende keer)
+    const typing = el.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
+    if ((changed || hint) && !typing) draw();
   }
 
   const neededHtml = () => {
@@ -1294,6 +1326,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       if (u) u.value = item.unit ?? '';
       persistMaterial();
       syncMat(m);
+      m.querySelector('.mat-link')?.remove(); // nu gekoppeld
       // daarna meteen het aantal
       const q = m.querySelector('[data-mf=qty]');
       if (q) { q.focus(); q.select?.(); }
@@ -1634,6 +1667,10 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       material.push({ id: uid(), description: '', qty: 1, unit: '', projectId: btn.dataset.p || null, articleId: null });
       persistMaterial(); draw();
       el.querySelector(`.mat[data-m="${material.length - 1}"] .mat-desc`)?.focus();
+    } else if (act === 'mat-link') {
+      // de voorstellen openen voor wat er al getypt staat; kiezen = gekoppeld aan de prijslijst
+      const inp = btn.closest('.mat')?.querySelector('[data-mf=description]');
+      if (inp) { inp.focus(); inp.dispatchEvent(new Event('input', { bubbles: true })); }
     } else if (act === 'own-mat') {
       const item = material[Number(e.target.closest('.mat').dataset.m)];
       if (item) { item.own = !item.own; persistMaterial(); draw(); }
@@ -1675,7 +1712,11 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       const err = validate(segs, date, master) || (material.some((m) => m.description && !m.projectId) ? 'Kies bij elk materiaal een project.' : null);
       const slot = el.querySelector('.err-slot');
       if (err) { slot.innerHTML = `<div class="error">${esc(err)}</div>`; return; }
-      if (!segs.length && !confirm('Er staan geen blokken op deze dag. Toch bevestigen?')) return;
+      if (!segs.length && !emptyOk) {
+        confirmDialog({ title: 'Geen blokken', text: 'Er staan geen blokken op deze dag. Toch bevestigen?', ok: 'Toch bevestigen' })
+          .then((ok) => { if (ok) { emptyOk = true; el.querySelector('[data-act=confirm]')?.click(); } });
+        return;
+      }
       material = material.filter((m) => m.description);
       const finalSegs = [...segs].sort((a, b) => a.start - b.start).map(({ candidates, openEnd, running, endOpen, ...s }) => s);
       // automatisch voorstel bewaren (enkel bij de eerste keer bevestigen) om manuele aanpassingen te tonen aan de beheerder
@@ -1695,15 +1736,24 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       renderDay(el, { ctx, username, date, raw, asAdmin, rawError });
       if (!asAdmin) ctx.afterConfirm?.(date);
     } else if (act === 'reopen') {
-      if (!confirm('Deze dag heropenen? De werknemer kan dan opnieuw aanpassen.')) return;
-      saveDay(ctx, username, date, { status: 'concept' });
-      renderDay(el, { ctx, username, date, raw, asAdmin, rawError });
+      confirmDialog({ title: 'Dag heropenen?', text: 'De werknemer kan deze dag dan opnieuw aanpassen.', ok: 'Heropenen' }).then((ok) => {
+        if (!ok) return;
+        saveDay(ctx, username, date, { status: 'concept' });
+        renderDay(el, { ctx, username, date, raw, asAdmin, rawError });
+      });
     }
   };
 
   onNeedSubmit(el, ctx, date, () => { draw(); loadChecks(); });
   draw();
   loadChecks();
+  linkLater();
+  // terug verbinding: opnieuw proberen te koppelen (zolang deze dag op het scherm staat)
+  if (!readonly && !el._onlineLink) {
+    el._onlineLink = true;
+    addEventListener('online', () => el._linkLater?.());
+  }
+  el._linkLater = linkLater;
   // een eigen regel is nog bezig, maar de gsm zag ondertussen een rit (terug): stopuur voorstellen (één keer per rit)
   if (!asAdmin && !readonly && date === today() && st.edited) {
     const open = segs.filter((x) => x.openEnd || x.running).sort((a, b) => a.start - b.start)[0];

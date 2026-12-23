@@ -70,7 +70,7 @@ function needSectionHtml(ctx, pid, { key = pid, open = true } = {}) {
   const sorted = [...lines].sort((a, b) => Number(!!a.done) - Number(!!b.done));
   const body = `${sorted.map((l) => `<div class="mat-swipe can-swipe pp-need-row ${l.done ? 'done' : ''}" data-key="${esc(needKey(l.description))}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
       <div class="mat pp-need-line"><input type="checkbox" class="round-check" data-pp="need-done" ${l.done ? 'checked' : ''} aria-label="Afvinken">
-        <span class="pp-need-text">${esc(l.description)}</span>
+        <input class="pp-need-text" data-pp="need-desc" value="${esc(l.description)}" aria-label="Omschrijving" autocomplete="off" enterkeyhint="done">
         <input class="pp-need-qty" type="number" inputmode="decimal" step="any" min="0" value="${l.qty ?? ''}" placeholder="1" data-pp="need-qty" aria-label="Aantal">
         <span class="pp-need-unit muted">${esc(l.unit ?? '')}</span></div></div>`).join('')}
     <form class="need-add pp-need-add" data-pid="${esc(pid)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Toevoegen, bv. 2 st kabelgoot" aria-label="Materiaal nodig toevoegen" autocomplete="off" enterkeyhint="next"></label></form>`;
@@ -461,6 +461,25 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       const li = t.closest('[data-used-id]');
       changeUsed(ctx, { owner: li.dataset.owner, date: li.dataset.date, id: li.dataset.usedId }, (list, id) => list.map((x) => (x.id === id ? { ...x, qty: t.value === '' ? null : Number(t.value) } : x)));
       toast('Aantal aangepast', 'ok');
+      return;
+    }
+    if (a === 'need-desc') {
+      // omschrijving aanpassen (foto's, aantal en vinkje blijven bij de regel)
+      const pid = t.closest('[data-project], [data-need-pid]')?.dataset.project ?? t.closest('[data-need-pid]')?.dataset.needPid;
+      const row = t.closest('[data-key]');
+      const k = row.dataset.key;
+      const v = t.value.trim().replace(/\s+/g, ' ');
+      if (!v) { toast('Typ een omschrijving. Wissen: veeg de regel opzij.', 'err'); return redraw(); }
+      const nk = needKey(v);
+      let dup = false;
+      ctx.store.change(PATHS.planning, { items: [] }, (pl) => {
+        const lines = projectNeedLines(pl, pid, { from: today() });
+        if (nk !== k && lines.some((l) => needKey(l.description) === nk)) { dup = true; return; }
+        setProjectNeed(pl, pid, lines.map((l) => (needKey(l.description) === k ? { ...l, description: v } : l)));
+      });
+      if (dup) { toast('Die regel staat er al.', 'err'); return redraw(); }
+      row.dataset.key = nk;
+      toast('Aangepast', 'ok');
       return;
     }
     if (a === 'need-done' || a === 'need-qty') {
