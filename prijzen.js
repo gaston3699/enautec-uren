@@ -1,7 +1,7 @@
 // Tarieven, prijslijsten (Cebeo, ATS, eigen artikels) en marges. Enkel voor het beheer (Facturatie).
 // Alles staat op de OneDrive van het bedrijf, in de map "prijzen" (Instellingen → OneDrive-mappen),
 // via de server met beheerrecht. Prijzen komen nooit in de stamgegevens of op de toestellen van werknemers.
-import { esc, info, toast, dropFile } from './ui.js';
+import { esc, info, toast, dropFile, queryWords, hasWords } from './ui.js';
 import { confirmDialog } from './update.js';
 import { readTable } from './xlsx.js';
 import { workTypesOf, workTypeNoProject } from './projects.js';
@@ -164,9 +164,9 @@ export function applyNetPrices(items = [], prices = []) {
 
 /** Alle artikels van één leverancier (gefilterd op woorden), met prijzen; voor "Alles tonen" */
 export function listItems(lists, supplier, q = '', cfg = null) {
-  const words = String(q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  const words = queryWords(q);
   return (lists[supplier]?.items ?? [])
-    .filter((x) => !words.length || words.every((w) => `${x[0]} ${x[1]}`.toLowerCase().includes(w)))
+    .filter((x) => !words.length || hasWords(`${x[0]} ${x[1]}`, words))
     .map((x) => ({ supplier, code: x[0], desc: x[1], unit: x[2], ...priceOf(cfg ?? {}, supplier, x) }));
 }
 
@@ -175,13 +175,12 @@ export function listItems(lists, supplier, q = '', cfg = null) {
  * Met cfg: aankoopprijs, marge en verkoopprijs volgens priceOf.
  */
 export function searchItems(lists, q, limit = 50, cfg = null) {
-  const words = String(q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  const words = queryWords(q);
   if (!words.length) return [];
   const out = [];
   for (const [supplier, list] of Object.entries(lists)) {
     for (const x of list?.items ?? []) {
-      const hay = `${x[0]} ${x[1]}`.toLowerCase();
-      if (words.every((w) => hay.includes(w))) {
+      if (hasWords(`${x[0]} ${x[1]}`, words)) {
         out.push({ supplier, code: x[0], desc: x[1], unit: x[2], ...priceOf(cfg ?? {}, supplier, x) });
         if (out.length >= limit) return out;
       }

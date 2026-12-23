@@ -1,8 +1,8 @@
 // Dagstaat: automatisch voorstel, aanpassen (tijdsblokken zoals Atree), materiaal en bevestigen.
 import { buildTimeline, summarize, roundSegments, applyAnswers, diffSegments, compactSegments, KINDS, DEFAULT_RULES } from './engine.js';
 import { localTime, localToTs, dayRange, fmtHours, fmtDate, today, shiftDate, datesBetween } from './time.js';
-import { PATHS } from './store.js';
-import { esc, uid, alive, projectLabel, byName, toast, resolveId, info, fold, matRowHtml, matAddHtml, wireSwipe, initials, suggestOn } from './ui.js';
+import { PATHS, EMPTY_MASTER } from './store.js';
+import { esc, uid, alive, projectLabel, byName, toast, resolveId, info, fold, matRowHtml, matAddHtml, wireSwipe, initials, suggestOn, queryWords, hasWords, plain } from './ui.js';
 import { confirmDialog, choiceDialog } from './update.js';
 import { workTypeOptions, workTypeName, newProjectDialog, defaultWorkType, workTypesOf, LOAD_WORK_TYPE, SHORT_ATELIER_MIN, needsProject, workTypeNoProject } from './projects.js';
 import { parseTime, weekStart, expectedMinutes, monthDays, holidayName } from './periods.js';
@@ -10,6 +10,7 @@ import { trackHtml, legendHtml, counterHtml, hourRange, gapsOf, dayTotals, saved
 import { needOf, needHtml, hue, LEAVE, routeUrl, addProjectNeed, updateNeedLine, projectNeedLines } from './calendar.js';
 import { parseNeedLine, needKey } from './needs.js';
 import { todoSectionHtml, wireProjectPanel, deleteUsed } from './projecten.js';
+import { uploadPhotos, loadPhotos, showPhoto } from './todo.js';
 import { vanSectionHtml, wireVans, removeVanItem } from './van.js';
 
 const TRAVEL = new Set(['verplaatsing', 'woon-werk']);
@@ -907,16 +908,39 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   const ownMat = !!alive(master.employees).find((e) => e.username === username)?.own_material;
   function blockMaterial(pid) {
     const items = material.map((m, i) => ({ m, i })).filter(({ m }) => m.projectId === pid);
-    if (readonly && !items.length) return '';
+    const photos = matPhotos(pid);
+    if (readonly && !items.length && !photos.length) return '';
     // inklapbaar (aantal in de titel); bij het invullen open, bevestigd = dicht
     const own = ownMat ? items.filter(({ m }) => m.own).length : 0;
-    const extra = items.length ? `${items.length} artikel${items.length === 1 ? '' : 's'}${own ? ` · ${own} eigen` : ''}` : '';
+    const extra = [items.length ? `${items.length} artikel${items.length === 1 ? '' : 's'}${own ? ` · ${own} eigen` : ''}` : '', photos.length ? `📷 ${photos.length}` : ''].filter(Boolean).join(' · ');
     const body = `${ownMat ? '<p class="mat-own-hint muted small">Tik op <b>eigen</b> bij materiaal dat je zelf aanrekent</p>' : ''}${items.map(({ m, i }) => matHtml(m, i)).join('')}
-      ${readonly ? '' : addMatHtml(pid)}`;
+      ${matPhotosHtml(pid, photos)}${readonly ? '' : addMatHtml(pid) + matPhotoAddHtml(pid)}`;
     return `<div class="blk-mat">${fold(`mat-${date}-${pid}`, '🧰 Gebruikt materiaal', body, { open: !readonly, extra, cls: 'mat-fold' })}</div>`;
   }
 
   const addMatHtml = (pid) => matAddHtml('add-mat', `data-p="${esc(pid)}"`);
+
+  /** Foto's bij gebruikt materiaal: bij het project bewaard (projectpagina en materiaalmap op OneDrive), hier die van deze dag */
+  function matPhotos(pid) {
+    if (!pid) return [];
+    const p = master.projects.find((x) => x.id === pid);
+    return (p?.photos ?? []).filter((x) => x.mat && x.date === date && (x.user ?? x.by) === username);
+  }
+  const matPhotosHtml = (pid, photos) => (pid && photos.length ? `<div class="mat-photos mat-photo-list">${photos.map((x) => `<button type="button" class="photo mini" data-photo="${esc(x.name)}" aria-label="Foto bekijken"></button>`).join('')}</div>` : '');
+  const matPhotoAddHtml = (pid) => (pid ? `<label class="mat-add mat-photo-add"><span class="need-plus" aria-hidden="true">📷</span>Foto toevoegen<input type="file" accept="image/*" multiple hidden data-mp="${esc(pid)}"></label>` : '');
+  async function addMatPhotos(pid, files) {
+    if (!files.length) return;
+    toast('Foto\'s opslaan…');
+    try {
+      const by = ctx.me?.()?.username ?? username;
+      const names = (await uploadPhotos(ctx, files, by, 'mat', pid)).map((x) => ({ ...x, user: username, date, mat: true }));
+      if (!names.length) { toast('Kies een foto (jpg, png, …).', 'err'); return; }
+      ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { const p = mm.projects.find((x) => x.id === pid); if (p) { p.photos = [...(p.photos ?? []), ...names]; p.updated = Date.now(); } });
+      refreshMaster();
+      toast(`${names.length} foto${names.length === 1 ? '' : '\'s'} toegevoegd`, 'ok');
+      draw();
+    } catch (err) { toast(err.message, 'err'); }
+  }
 
   function matHtml(m, i, dayProj = []) {
     const dis = readonly ? 'disabled' : '';
@@ -1056,6 +1080,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
         </div>
       </section>`;
     showChecks();
+    el.querySelectorAll('.mat-photos').forEach((box) => loadPhotos(ctx, box));
     if (!asAdmin) wireProjectPanel(el, ctx, { redraw: () => draw() });
     if (!asAdmin) wireVans(el, ctx, username, () => draw());
   }
@@ -1240,12 +1265,17 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   // Gekozen = juiste naam, eenheid en artikelcode, zodat de prijs bij de facturatie vanzelf klopt.
   suggestOn(el, '.mat[data-m] input[data-mf=description]', (input) => ({
     search: async (q) => {
-      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-      const own = articles.filter((a) => words.every((w) => `${a.code ?? ''} ${a.name}`.toLowerCase().includes(w))).slice(0, 6)
-        .map((a) => ({ label: a.name, sub: [a.code, a.unit].filter(Boolean).join(' · '), data: { article: a } }));
-      const cat = (await ctx.catalogSearch?.(q).catch(() => [])) ?? [];
-      const seen = new Set(own.map((x) => x.label.toLowerCase()));
-      return [...own, ...cat.filter((x) => !seen.has(String(x.desc).toLowerCase())).map((x) => ({ label: x.desc || x.code, sub: [x.supplierName, x.code, x.unit].filter(Boolean).join(' · '), data: { cat: x } }))].slice(0, 20);
+      const words = queryWords(q);
+      const ownAll = articles.filter((a) => hasWords(`${a.code ?? ''} ${a.name}`, words));
+      const own = ownAll.slice(0, 6).map((a) => ({ label: a.name, sub: [a.code, a.unit].filter(Boolean).join(' · '), data: { article: a } }));
+      const online = navigator.onLine !== false;
+      const cat = online ? (await ctx.catalogSearch?.(q).catch(() => [])) ?? [] : [];
+      const seen = new Set(own.map((x) => plain(x.label)));
+      const all = [...own, ...cat.filter((x) => !seen.has(plain(x.desc))).map((x) => ({ label: x.desc || x.code, sub: [x.supplierName, x.code, x.unit].filter(Boolean).join(' · '), data: { cat: x } }))];
+      const more = ownAll.length > 6 || cat.length >= 20 || all.length > 20;
+      const note = !online ? 'Offline: enkel je eigen artikels. Typ gerust verder, koppelen kan later.'
+        : more ? 'Er is meer gevonden: typ een extra woord om te verfijnen.' : '';
+      return { items: all.slice(0, 20), note };
     },
     onPick: ({ data }) => {
       const m = input.closest('.mat[data-m]');
@@ -1273,6 +1303,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   el.onchange = (e) => {
     const t = e.target;
     if (t.dataset.ck) { ck.change(t); return; }
+    if (t.dataset.mp) { const files = [...(t.files ?? [])]; t.value = ''; addMatPhotos(t.dataset.mp, files); return; }
     if (t.closest('form.need-add') || t.closest('.pp-sec')) return;
     if (t.dataset.f === 'daynote') { if (!editingConfirmed) saveDay(ctx, username, date, { note: t.value, ...(st.edited ? {} : { segments: clean(segs) }) }); return; }
     const box = t.closest('.mat') ? null : t.closest('.blk'); // materiaal staat ook in een blok
@@ -1524,6 +1555,12 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   if (!readonly) wireSwipe(el, (box) => (box.dataset.vanItem ? removeVanItem(ctx, box.dataset.vanItem, username, () => draw()) : box.dataset.needKey ? deleteNeed(ctx, box, () => { draw(); loadChecks(); }) : box.dataset.usedId ? deleteUsed(ctx, box, () => draw()) : box.dataset.row != null ? delRow(box.dataset.row) : delMat(Number(box.dataset.m))));
 
   el.onclick = (e) => {
+    const ph = e.target.closest('.mat-photos [data-photo]');
+    if (ph) {
+      const all = [...ph.closest('.mat-photos').querySelectorAll('[data-photo]')].filter((x) => x.dataset.url);
+      if (ph.dataset.url) showPhoto(all.map((x) => x.dataset.url), all.indexOf(ph));
+      return;
+    }
     const btn = e.target.closest('[data-act]');
     const act = btn?.dataset.act;
     if (!act) return;

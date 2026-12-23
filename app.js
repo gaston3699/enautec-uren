@@ -10,7 +10,7 @@ import { renderDay, emptyReg, rulesFrom } from './day.js';
 import { Admin } from './admin.js';
 import { summarize } from './engine.js';
 import { today, shiftDate, fmtDate, isDate, fmtHours } from './time.js';
-import { esc, alive, byName, projectLabel, toast, sha256, copyText, info, iosGroup, iosRow, iosPageHead, initials } from './ui.js';
+import { esc, alive, byName, projectLabel, toast, sha256, copyText, info, iosGroup, iosRow, iosPageHead, initials, queryWords, hasWords } from './ui.js';
 import { seedDemo } from './demo.js';
 import { initUpdates, confirmDialog } from './update.js';
 import { ensureMonths, openDays, openDaysButton, yearHtml, agendaPast } from './report.js';
@@ -300,10 +300,10 @@ const ctx = {
   /** Artikels zoeken (werknemer of beheer): [{ supplier, supplierName, code, desc, unit }], zonder prijzen */
   catalogSearch: async (q) => {
     if (TEST) {
-      const words = String(q).toLowerCase().split(/\s+/).filter(Boolean);
+      const words = queryWords(q);
       const out = [];
       for (const [supplier, l] of Object.entries(testCatalog())) {
-        for (const x of l.items) if (words.every((w) => `${x[0]} ${x[1]}`.toLowerCase().split(/[^a-z0-9à-ÿ]+/).some((t) => t.startsWith(w)))) out.push({ supplier, supplierName: l.name, code: x[0], desc: x[1], unit: x[2] });
+        for (const x of l.items) if (hasWords(`${x[0]} ${x[1]}`, words)) out.push({ supplier, supplierName: l.name, code: x[0], desc: x[1], unit: x[2] });
       }
       return out.slice(0, 20);
     }

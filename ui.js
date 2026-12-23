@@ -1,4 +1,11 @@
 // Kleine hulpfuncties voor de schermen.
+/** Tekst om te zoeken: kleine letters, zonder accenten (é → e) */
+export const plain = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+/** Zoekwoorden uit wat er getypt is (zonder accenten) */
+export const queryWords = (q) => plain(q).split(/\s+/).filter(Boolean);
+/** Komen alle zoekwoorden ergens in de tekst voor (ook midden in een woord: "goot" → "kabelgoot")? */
+export const hasWords = (text, words) => { const h = plain(text); return words.every((w) => h.includes(w)); };
+
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -452,7 +459,8 @@ export function wireSwipe(el, onDelete) {
 /**
  * Voorstellen tijdens het typen (zoals bij een zoekmachine): onder het tekstvak klapt een lijst open.
  * Werkt voor elk tekstvak in `root` dat aan `selector` voldoet, ook als de pagina opnieuw getekend wordt.
- * opts(input) → { search: async (tekst) → [{ label, sub, data }], onPick(item, input), min = 2 }
+ * opts(input) → { search: async (tekst) → [{ label, sub, data }] of { items, note }, onPick(item, input), min = 2 }
+ * note = korte uitleg onderaan de lijst (bv. offline, of dat er meer gevonden is); niet aan te tikken.
  * Pijltjes kiezen, Enter neemt het gekozen voorstel (anders gewoon Enter), Esc sluit.
  */
 export function suggestOn(root, selector, opts) {
@@ -472,18 +480,37 @@ function attachSuggest(input, { search, onPick, min = 2 }) {
   input._sugg = true;
   input.setAttribute('autocomplete', 'off');
   input.removeAttribute('list'); // geen gewone keuzelijst van de browser er nog eens onder
-  let box = null; let items = []; let active = -1; let timer = null; let seq = 0;
-  const close = () => { box?.remove(); box = null; items = []; active = -1; };
+  let box = null; let items = []; let note = ''; let active = -1; let timer = null; let seq = 0;
+  const close = () => { box?.remove(); box = null; items = []; note = ''; active = -1; };
+  // zichtbaar deel van het scherm: op een gsm valt het toetsenbord eraf
+  const view = () => { const v = globalThis.visualViewport; return v ? { top: v.offsetTop, bottom: v.offsetTop + v.height } : { top: 0, bottom: innerHeight }; };
   const place = () => {
     if (!box) return;
+    if (!input.isConnected) { close(); return; } // scherm opnieuw getekend of verlaten
     const r = input.getBoundingClientRect();
-    const below = innerHeight - r.bottom;
-    Object.assign(box.style, { left: `${Math.max(8, Math.min(r.left, innerWidth - Math.max(r.width, 260) - 8))}px`, width: `${Math.max(r.width, 260)}px` });
-    if (below < 220 && r.top > below) { box.style.top = ''; box.style.bottom = `${innerHeight - r.top + 4}px`; } else { box.style.bottom = ''; box.style.top = `${r.bottom + 4}px`; }
+    // bij een materiaalregel: zo breed als de hele regel (naam, aantal en eenheid)
+    const a = (input.closest('.mat') ?? input).getBoundingClientRect();
+    const w = Math.min(innerWidth - 16, Math.max(a.width, 260));
+    const vp = view();
+    const below = vp.bottom - r.bottom - 12;
+    const above = r.top - vp.top - 12;
+    const up = below < 150 && above > below;
+    Object.assign(box.style, { left: `${Math.max(8, Math.min(a.left, innerWidth - w - 8))}px`, width: `${w}px`, maxHeight: `${Math.max(120, Math.min(320, up ? above : below))}px` });
+    if (up) { box.style.top = ''; box.style.bottom = `${innerHeight - r.top + 4}px`; } else { box.style.bottom = ''; box.style.top = `${r.bottom + 4}px`; }
+  };
+  // te weinig plaats onder het vak (toetsenbord open): het vak naar boven schuiven, net onder de balk bovenaan
+  const makeRoom = () => {
+    const r = input.getBoundingClientRect();
+    const vp = view();
+    if (vp.bottom - r.bottom >= 240) return;
+    const head = document.querySelector('body > header')?.getBoundingClientRect().bottom ?? 0;
+    const dy = r.top - (vp.top + Math.max(0, head) + 12);
+    if (dy > 0) scrollBy({ top: dy });
   };
   const draw = () => {
-    if (!items.length || document.activeElement !== input) { close(); return; }
+    if ((!items.length && !note) || document.activeElement !== input) { close(); return; }
     if (!box) {
+      makeRoom();
       box = document.createElement('ul');
       box.className = 'sugg';
       box.setAttribute('role', 'listbox');
@@ -495,7 +522,8 @@ function attachSuggest(input, { search, onPick, min = 2 }) {
       });
       document.body.append(box);
     }
-    box.innerHTML = items.map((x, i) => `<li role="option" data-i="${i}" class="${i === active ? 'on' : ''}"><b>${esc(x.label)}</b>${x.sub ? `<small>${esc(x.sub)}</small>` : ''}</li>`).join('');
+    box.innerHTML = items.map((x, i) => `<li role="option" data-i="${i}" class="${i === active ? 'on' : ''}"><b>${esc(x.label)}</b>${x.sub ? `<small>${esc(x.sub)}</small>` : ''}</li>`).join('')
+      + (note ? `<li class="sugg-note" aria-disabled="true">${esc(note)}</li>` : '');
     place();
   };
   const pick = (i) => { const it = items[i]; close(); if (it) onPick(it, input); };
@@ -508,12 +536,12 @@ function attachSuggest(input, { search, onPick, min = 2 }) {
       let r = [];
       try { r = await search(q); } catch { r = []; }
       if (my !== seq) return; // er werd intussen verder getypt
-      items = r; active = -1; draw();
+      items = Array.isArray(r) ? r : r?.items ?? []; note = Array.isArray(r) ? '' : r?.note ?? ''; active = -1; draw();
     }, 180);
   });
   input.addEventListener('keydown', (e) => {
     if (!box) return;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && items.length) {
       e.preventDefault();
       active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length + 1) % (items.length + 1);
       if (active === items.length) active = -1;
@@ -525,4 +553,6 @@ function attachSuggest(input, { search, onPick, min = 2 }) {
   input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) { seq++; close(); } }, 120));
   addEventListener('scroll', place, { passive: true, capture: true });
   addEventListener('resize', place);
+  globalThis.visualViewport?.addEventListener('resize', place);
+  globalThis.visualViewport?.addEventListener('scroll', place);
 }

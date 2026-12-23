@@ -158,9 +158,20 @@ const fieldValue = (f, row, m) => {
   return esc(row[f.k] ?? '');
 };
 
+/** Velden die in het formulier de volle breedte krijgen (tekstvak met knoppen ernaast) */
+const WIDE_FIELDS = new Set(['password', 'coords']);
+
+/** Aan/uit-keuze als regel in een iOS-lijst: tekst (en uitleg) links, schakelaar rechts */
+function boolRow(f, row) {
+  const v = f.value ? f.value(row) : row?.[f.k];
+  const off = f.disabled?.(row);
+  const sub = off && f.disabledWhy ? f.disabledWhy : f.help;
+  return `<label class="check-row${off ? ' is-off' : ''}"><span>${f.label}${sub ? `<small>${esc(sub)}</small>` : ''}</span>
+    <input type="checkbox" class="ios-switch" name="${f.k}" ${boolOf(v, f) ? 'checked' : ''} ${off ? `disabled title="${esc(f.disabledWhy ?? '')}"` : ''}></label>`;
+}
+
 function fieldInput(f, row, m) {
   const v = f.value ? f.value(row) : row?.[f.k];
-  if (f.type === 'bool') return `<input type="checkbox" class="ios-switch" name="${f.k}" ${boolOf(v, f) ? 'checked' : ''} ${f.disabled?.(row) ? `disabled title="${esc(f.disabledWhy ?? '')}"` : ''}>${f.disabled?.(row) && f.disabledWhy ? `<small class="muted">${esc(f.disabledWhy)}</small>` : ''}`;
   if (f.type === 'select') {
     return `<select name="${f.k}" ${f.req ? 'required' : ''}><option value="">—</option>${f.options(m, row).map((o) => `<option value="${esc(o.id)}" ${o.id === v ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`;
   }
@@ -353,15 +364,17 @@ export class Admin {
       this.ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { mm.workTypes = [...(mm.workTypes ?? []), { ...LOAD_WORK_TYPE, active: true, updated: Date.now() }]; });
     }
     const m = this.ctx.master();
+    const formFields = ent.fields.filter((f) => !f.noForm);
     const rows = alive(m[name]).filter((r) => (!scoped || (name === 'customers' ? ownsCustomer(m, role, r) : ownsProject(m, role, r)))
       && (!empScoped || managesEmployee(m, role, r))).sort(byName);
     // alles dichtgeklapt; open blijft open als je een ander deel opent (geen accordeon)
     view.innerHTML = `
       <section class="card fold-card">
         ${fold(edit ? `ent-${name}-edit` : `ent-${name}-new`, `${edit ? `Wijzigen: ${esc(edit.name ?? '')}` : `＋ ${ent.newLabel}`}${ent.help ? info(ent.help) : ''}`, `
-        <form class="form-grid" id="entForm">
-          ${ent.fields.filter((f) => !f.noForm).map((f) => `<label><span>${f.label}</span>${fieldInput(f, edit, m)}</label>`).join('')}
-          <div class="row"><button class="primary">${edit ? 'Opslaan' : 'Toevoegen'}</button>${edit ? '<button type="button" class="secondary" data-act="cancel">Annuleren</button>' : ''}</div>
+        <form class="ent-form" id="entForm">
+          <div class="form-grid">${formFields.filter((f) => f.type !== 'bool').map((f) => `<label${WIDE_FIELDS.has(f.type) ? ' class="wide"' : ''}><span>${f.label}</span>${fieldInput(f, edit, m)}</label>`).join('')}</div>
+          ${formFields.some((f) => f.type === 'bool') ? `<div class="switch-list">${formFields.filter((f) => f.type === 'bool').map((f) => boolRow(f, edit)).join('')}</div>` : ''}
+          <div class="row form-actions"><button class="primary">${edit ? 'Opslaan' : 'Toevoegen'}</button>${edit ? '<button type="button" class="secondary" data-act="cancel">Annuleren</button>' : ''}</div>
         </form>`, { force: !!edit })}
         <div id="entErr"></div>
         <div id="entExtra"></div>

@@ -1,7 +1,7 @@
 // Beheer → Offertes: offertes opbouwen in posten met calculatie, PDF in de eigen opmaak,
 // voorbeeld en afdrukken, en bewaren op de OneDrive van het bedrijf (map offertes).
 // Gegevens: <map offertes>/Offertes-gegevens/index.json (lijst + teller) en <id>.json per offerte.
-import { esc, info, toast, alive, uid, fold, byName, suggestOn } from './ui.js';
+import { esc, info, toast, alive, uid, fold, byName, suggestOn, queryWords, hasWords, plain } from './ui.js';
 import { today, fmtDate, isDate } from './time.js';
 import { workTypesOf, workTypeName, createCustomer } from './projects.js';
 import { openBook, salePrice, round2, parseInput, searchItems, marginOf } from './prijzen.js';
@@ -548,9 +548,9 @@ async function editorView(view, ctx, { book, store, drive, folders }, id) {
   suggestOn(view, '.of-l-mat input[data-lf=desc]', (input) => ({
     search: async (q) => {
       const hits = searchItems(book.lists, q, 15, cfg).map((h) => ({ label: h.desc || h.code, sub: `${book.lists[h.supplier]?.name ?? h.supplier} · ${h.code} · ${eur(h.sale)}${h.unit ? `/${h.unit}` : ''}`, data: h }));
-      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-      const seen = new Set(hits.map((x) => x.label.toLowerCase()));
-      const own = alive(master().articles).filter((a) => a.active !== false && !seen.has(a.name.toLowerCase()) && words.every((w) => `${a.code ?? ''} ${a.name}`.toLowerCase().includes(w)))
+      const words = queryWords(q);
+      const seen = new Set(hits.map((x) => plain(x.label)));
+      const own = alive(master().articles).filter((a) => a.active !== false && !seen.has(plain(a.name)) && hasWords(`${a.code ?? ''} ${a.name}`, words))
         .slice(0, 5).map((a) => ({ label: a.name, sub: [a.code, a.unit, 'zonder prijs'].filter(Boolean).join(' · '), data: { desc: a.name, unit: a.unit, code: a.code || null, supplier: null, net: null, margin: cfg.margin ?? 0 } }));
       return [...hits, ...own].slice(0, 20);
     },
