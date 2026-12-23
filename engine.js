@@ -196,11 +196,29 @@ function mergeAdjacent(segs) {
   return out;
 }
 
+// ---------- Vast project per klant: "Onderhoud en losse werken" ----------
+// Zolang het nog niet bestaat, krijgt het een vaste id (los-<klant>); de app maakt het pas aan
+// als iemand er uren of materiaal op bewaart (zie projects.js → ensureStanding).
+export const STANDING_PREFIX = 'los-';
+export const standingId = (customerId) => `${STANDING_PREFIX}${customerId}`;
+/** Klant van een vaste id (los-<klant>), anders null */
+export const standingCustomer = (id) => (typeof id === 'string' && id.startsWith(STANDING_PREFIX) ? id.slice(STANDING_PREFIX.length) || null : null);
+const yes = (v) => v === true || v === 1 || v === 'true';
+/** Vast project voor onderhoud en losse werken (vinkje bij het project) */
+export const isStanding = (p) => !!p && yes(p.standing);
+/** Het lopende vaste project van een klant (het oudste als er meerdere zijn), of null */
+export const findStanding = (projects, customerId) => (customerId == null ? null
+  : projects.find((p) => isStanding(p) && !p.deleted && p.active !== false && p.active !== 0 && String(p.customer_id) === String(customerId)) ?? null);
+/** Id van het vaste project van een klant: het bestaande, of de vaste id als het nog niet bestaat */
+export const standingFor = (projects, customerId) => findStanding(projects, customerId)?.id ?? standingId(customerId);
+
 /** Kies automatisch het project voor elk segment */
 function assignProjects(segs, { sitesById, projects, planning }) {
   const active = projects.filter((p) => p.active);
   const planned = planning.map((pl) => projects.find((p) => p.id === pl.project_id)).filter(Boolean);
   const ids = (list) => [...new Set(list.map((p) => p.id))];
+  // gewone projecten gaan voor; het vaste project van de klant is de terugval
+  const real = (p) => !isStanding(p);
 
   for (const s of segs) {
     s.projectId = null;
@@ -209,12 +227,15 @@ function assignProjects(segs, { sitesById, projects, planning }) {
       const site = sitesById.get(s.siteId);
       const matches = (p) => p.site_id === site.id || (site.customer_id && p.customer_id === site.customer_id);
       const plannedHere = planned.filter(matches);
-      const bySite = active.filter((p) => p.site_id === site.id);
-      const byCustomer = active.filter((p) => site.customer_id && p.customer_id === site.customer_id);
+      const bySite = active.filter((p) => real(p) && p.site_id === site.id);
+      const byCustomer = active.filter((p) => real(p) && site.customer_id && p.customer_id === site.customer_id);
+      // geen (enkel) lopend project bij deze klant: "Onderhoud en losse werken" van die klant
+      const fallback = site.customer_id != null && site.customer_id !== '' ? [{ id: standingFor(active, site.customer_id) }] : [];
       for (const list of [plannedHere, bySite, byCustomer]) {
         if (list.length === 1) { s.projectId = list[0].id; break; }
       }
-      s.candidates = ids([...plannedHere, ...bySite, ...byCustomer]);
+      if (!s.projectId && !bySite.length && !byCustomer.length && !plannedHere.length && fallback.length) s.projectId = fallback[0].id;
+      s.candidates = ids([...plannedHere, ...bySite, ...byCustomer, ...fallback]);
     } else if (s.kind === 'atelier' || s.kind === 'leverancier') {
       if (planned.length === 1) s.projectId = planned[0].id;
       s.candidates = ids(planned);
@@ -354,10 +375,12 @@ function applyAnswersRaw(segs, answers, now) {
     if (seg.kind === 'onbekend' || (a.answer.customerId && seg.kind !== 'atelier')) seg.kind = 'werk';
     if (a.answer.siteId) seg.siteId = a.answer.siteId;
     if (a.answer.workType) seg.workType = a.answer.workType;
-    if (a.answer.projectId) {
-      seg.projectId = a.answer.projectId;
+    // klant gekozen zonder project: het vaste project "Onderhoud en losse werken" van die klant
+    const pid = a.answer.projectId ?? (a.answer.customerId && seg.kind === 'werk' && !seg.projectId ? standingId(a.answer.customerId) : null);
+    if (pid) {
+      seg.projectId = pid;
       const prev = out[i - 1];
-      if (prev && TRAVEL.has(prev.kind) && prev.kind !== 'woon-werk') prev.projectId = a.answer.projectId;
+      if (prev && TRAVEL.has(prev.kind) && prev.kind !== 'woon-werk' && (a.answer.projectId || !prev.projectId)) prev.projectId = pid;
     }
     seg.answered = true;
   }

@@ -8,7 +8,7 @@ import { readTable } from './xlsx.js';
 import { tariffsView, pricesView, foldersView } from './prijzen.js';
 import { invoiceView, postCalcView, toInvoiceView } from './factuur.js';
 import { offersView } from './offerte.js';
-import { workTypesOf, DEFAULT_WORK_TYPES, LOAD_WORK_TYPE, similarTo, workTypeOptions, newProjectDialog } from './projects.js';
+import { workTypesOf, DEFAULT_WORK_TYPES, LOAD_WORK_TYPE, similarTo, workTypeOptions, newProjectDialog, STANDING_NAME, pickCustomerDialog, ensureStanding, findProject } from './projects.js';
 import { todoToConfirm, todoItems, waitsForConfirm } from './todo.js';
 import { weekStart, weekNumber, monthDays, shiftMonth, isoDay, holidayName } from './periods.js';
 import { planningHtml, visibleDays, needOf, LEAVE, enableChipDrag, projectNeedLines, setProjectNeed, addProjectNeed, copyPlanned, nextWorkday } from './calendar.js';
@@ -87,7 +87,7 @@ const ENTITIES = {
   },
   projects: {
     title: 'Projecten', newLabel: 'Nieuw project',
-    help: 'Koppel een project aan een klant en (optioneel) aan een werf. Heeft een klant maar één actief project, dan wordt het automatisch gekozen.',
+    help: 'Koppel een project aan een klant en (optioneel) aan een werf. Heeft een klant maar één actief project, dan wordt het automatisch gekozen. Geen lopend project: dan komt het werk op het vaste project "Onderhoud en losse werken" van die klant.',
     fields: [
       { k: 'code', label: 'Projectcode' },
       { k: 'name', label: 'Naam', req: true },
@@ -95,6 +95,7 @@ const ENTITIES = {
       { k: 'site_id', label: 'Werf', type: 'select', options: (m) => alive(m.sites).filter((s) => s.type === 'klant').sort(byName) },
       { k: 'work_type', label: 'Type werk', type: 'select', options: (m) => workTypesOf(m) },
       { k: 'firm_id', label: 'Voor (firma)', type: 'select', options: (m) => firmsOf(m), help: 'leeg = standaardfirma van de klant' },
+      { k: 'standing', label: 'Vast project voor onderhoud en losse werken', type: 'bool', def: false, help: 'Werk bij deze klant zonder eigen project komt hierop. De app maakt dit vanzelf aan als het nog niet bestaat.' },
       { k: 'active', label: 'Actief', type: 'bool' },
     ],
   },
@@ -1177,11 +1178,11 @@ export class Admin {
     const rows = [];
     for (const e of others) {
       const st = dayState(this.ctx, e.username, date, raws[e.username]);
-      const proj = (x) => m.projects.find((p) => p.id === x.projectId);
+      const proj = (x) => findProject(m, x.projectId);
       const segs = (st.segments ?? []).filter((x) => x.kind !== 'pauze' && proj(x) && ownsProject(m, role, proj(x)));
       const min = segs.reduce((t, x) => t + Math.max(0, (x.end - x.start) / 60000), 0);
       if (!min) continue;
-      const names = [...new Set(segs.map((x) => projectLabel(m.projects.find((p) => p.id === x.projectId), m)))];
+      const names = [...new Set(segs.map((x) => projectLabel(proj(x), m)))];
       rows.push({ e, st, min, names });
     }
     if (!rows.length) return '';
@@ -1230,7 +1231,7 @@ export class Admin {
           <label class="q-field"><span>Project</span><span class="sel-plus"><select name="projectId" required><option value="">— kies een project —</option>
             <option value="${LEAVE}">🏖 Verlof / niet beschikbaar</option>
             ${projects.map((p) => `<option value="${esc(p.id)}">${esc(projectLabel(p, m))}</option>`).join('')}
-            <option value="__new">+ Nieuw project…</option></select>
+            <option value="__new">+ Nieuw project…</option><option value="__los">🔧 ${STANDING_NAME} bij een klant…</option></select>
             <button type="button" class="round-plus" data-act="new-project" aria-label="Nieuw project aanmaken" title="Nieuw project">+</button></span></label>
           <label class="q-field"><span>Uur (mag leeg)</span><input name="time" type="time" step="900" style="max-width:9em"></label>
           ${personPickHtml({ name: 'who', label: 'Werknemers', empty: 'Kies werknemers', people: emps.map((e) => ({ value: e.username, label: e.name })) })}
@@ -1307,7 +1308,19 @@ export class Admin {
     const projOptions = (cur) => `<option value="${LEAVE}" ${cur === LEAVE ? 'selected' : ''}>🏖 Verlof / niet beschikbaar</option>
       ${alive(this.ctx.master().projects).filter((p) => p.active !== false || p.id === cur).sort((a, b) => projectLabel(a, m).localeCompare(projectLabel(b, m), 'nl'))
         .map((p) => `<option value="${esc(p.id)}" ${p.id === cur ? 'selected' : ''}>${esc(projectLabel(p, this.ctx.master()))}</option>`).join('')}
-      <option value="__new">+ Nieuw project…</option>`;
+      <option value="__new">+ Nieuw project…</option><option value="__los">🔧 ${STANDING_NAME} bij een klant…</option>`;
+    /** "Onderhoud en losse werken" bij een klant kiezen in een projectlijst (het vaste project wordt bewaard als het nog niet bestaat) */
+    const pickStanding = async (sel, back) => {
+      sel.value = back;
+      const cid = await pickCustomerDialog(this.ctx, {});
+      if (!cid) return;
+      const p = ensureStanding(this.ctx, cid);
+      m = this.ctx.master();
+      if (!p) return;
+      if (![...sel.options].some((o) => o.value === p.id)) sel.querySelector('option[value="__new"]').insertAdjacentHTML('beforebegin', `<option value="${esc(p.id)}">${esc(projectLabel(p, m))}</option>`);
+      sel.value = p.id;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    };
     const editPlanned = (date, projectId) => {
       const items = alive(this.ctx.planning().items).filter((it) => it.date === date && it.projectId === projectId);
       if (!items.length) return;
@@ -1346,7 +1359,7 @@ export class Admin {
         sel.value = p.id;
         sel.dispatchEvent(new Event('change', { bubbles: true }));
       };
-      sel.onchange = () => { if (sel.value === '__new') mkNew(); };
+      sel.onchange = () => { if (sel.value === '__new') mkNew(); else if (sel.value === '__los') pickStanding(sel, projectId); };
       f.addEventListener('input', (e) => {
         if (!e.target.classList.contains('nd-desc')) return;
         const art = alive(m.articles).find((a) => a.name === e.target.value);
@@ -1429,7 +1442,7 @@ export class Admin {
       const planned = alive(this.ctx.planning().items);
       const first = (u) => (alive(m.employees).find((e) => e.username === u)?.name ?? u).split(' ')[0];
       const pname = (pid) => projectLabel(m.projects.find((p) => p.id === pid), m) || 'Project';
-      const label = (seg) => { const p = m.projects.find((x) => x.id === seg.projectId); return m.customers.find((c) => c.id === p?.customer_id)?.name ?? p?.name ?? ''; };
+      const label = (seg) => { const p = findProject(m, seg.projectId); return m.customers.find((c) => c.id === p?.customer_id)?.name ?? p?.name ?? ''; };
       return (d, mode) => {
         const parts = []; let total = 0; let open = 0; let missedAll = 0;
         for (const u of users) {
@@ -1552,7 +1565,7 @@ export class Admin {
       projSel.dispatchEvent(new Event('change', { bubbles: true }));
       toast(`Project "${p.name}" aangemaakt`, 'ok');
     };
-    projSel.onchange = (e) => { if (e.target.value === '__new') newProject(); };
+    projSel.onchange = (e) => { if (e.target.value === '__new') newProject(); else if (e.target.value === '__los') pickStanding(projSel, ''); };
     // het bolletje met + rechts van het project
     view.querySelector('#plForm [data-act=new-project]').onclick = (e) => { e.preventDefault(); e.stopPropagation(); newProject(); };
     view.onclick = (e) => {

@@ -5,7 +5,7 @@ import { PATHS, EMPTY_MASTER } from './store.js';
 import { esc, uid, alive, projectLabel, toast, initials, fold, wireSwipe } from './ui.js';
 import { fmtDate, localDate, today } from './time.js';
 import { shiftMonth } from './periods.js';
-import { newProjectDialog, needsConfirm, editProjectDialog, isDone } from './projects.js';
+import { newProjectDialog, needsConfirm, editProjectDialog, isDone, isStanding, STANDING_NAME } from './projects.js';
 import { invoicesOf, presetInvoice } from './factuur.js';
 import { confirmDialog } from './update.js';
 import { todoItems, waitsForConfirm, selfConfirmed, change as changeTodos, titleOf, detailsOf, notesOrder, openDetail, uploadPhotos, loadPhotos, showPhoto, summarize, STOCK, OFFER } from './todo.js';
@@ -17,6 +17,7 @@ let tab = 'actueel';      // offerte | actueel | afgerond | stock
 let query = '';
 let openPid = null;       // project dat openstaat (accordeon)
 let doneOpen = false;     // groep "Afgewerkte offertes" open
+let standingOpen = false; // groep "Onderhoud en losse werken" open
 let adminMode = false;   // beheer: afgevinkte puntjes en nieuwe projecten bevestigen
 let firmFilter = '';      // enkel projecten van deze firma ('' = alle)
 let ownsFn = null;        // beheer van een firma: enkel de projecten waarvoor dit true geeft
@@ -98,7 +99,8 @@ function panelHtml(ctx, pid) {
     ${todoSectionHtml(ctx, pid, { key: `p-${pid}` })}
     ${isOffer(p) ? '' : usedSectionHtml(ctx, pid, { key: `p-${pid}` })}
     ${photosSectionHtml(ctx, pid)}
-    ${isOffer(p) || !canFinish(ctx) ? '' : isDone(p) ? '<button type="button" class="secondary pp-finish" data-pp="proj-undone">↺ Terug naar Actueel</button>'
+    ${isStanding(p) && !isDone(p) ? `<p class="muted small pp-standing-note">🔧 Vast project van deze klant voor onderhoud en losse werken: blijft altijd lopen. Factureren per periode via Facturatie → Te factureren.</p>` : ''}
+    ${isOffer(p) || !canFinish(ctx) || (isStanding(p) && !isDone(p)) ? '' : isDone(p) ? '<button type="button" class="secondary pp-finish" data-pp="proj-undone">↺ Terug naar Actueel</button>'
       : '<button type="button" class="secondary pp-finish" data-pp="proj-done">✓ Project afronden</button>'}
     ${!isOffer(p) ? '' : needsConfirm(ctx) ? '<p class="muted small pp-accept-note">Een beheerder keurt de offerte goed als project.</p>'
       : '<button type="button" class="primary pp-accept" data-pp="offer-accept">✓ Offerte aanvaard → naar Actueel</button>'}`;
@@ -601,7 +603,8 @@ export function renderProjects(el, { ctx, admin = false, owns = null, main = tru
     // zonder zoeken: enkel projecten waar iets te doen is (puntjes, materiaal, ingepland) of die nieuw zijn
     const relevant = (p) => offer || finished || p.id === openPid || items.some((t) => t.projectId === p.id && !t.confirmed && !isStock(t))
       || projectNeedLines(planning, p.id, { from: t0 }).length || plannedFrom.has(p.id) || (p.created_at ?? 0) > recent;
-    const rows = list.map((p) => ({ id: p.id, label: labelOf(m, p.id), rel: relevant(p), done: offer && !!p.offer_done, firm: firmOfProject(m, p) }));
+    // Actueel: de vaste projecten (onderhoud en losse werken) apart onderaan, altijd te zien in die groep
+    const rows = list.map((p) => ({ id: p.id, label: labelOf(m, p.id), rel: relevant(p) || (!finished && isStanding(p)), done: offer && !!p.offer_done, firm: firmOfProject(m, p), standing: !offer && !finished && isStanding(p) }));
     const nextPlan = new Map();
     for (const it of alive(planning.items)) if (it.date >= t0 && (!nextPlan.has(it.projectId) || it.date < nextPlan.get(it.projectId))) nextPlan.set(it.projectId, it.date);
     for (const r of rows) { r.conf = adminMode ? toConfirmOf(ctx, r.id) : 0; r.next = nextPlan.get(r.id) ?? null; if (r.conf) r.rel = true; }
@@ -624,14 +627,20 @@ export function renderProjects(el, { ctx, admin = false, owns = null, main = tru
         ${isOpen ? `<div class="pp-panel">${panelHtml(ctx, r.id)}</div>` : ''}
       </section>`;
     };
-    const openRows = rows.filter((r) => !r.done);
+    const openRows = rows.filter((r) => !r.done && !r.standing);
     const doneRows = rows.filter((r) => r.done);
+    const standingRows = rows.filter((r) => r.standing);
     // afgewerkte offertes: onderaan in een eigen groep, standaard dicht
-    const doneHtml = doneRows.length ? `<details class="pp-done-group" ${doneOpen || doneRows.some((r) => r.id === openPid) ? 'open' : ''}>
+    const doneHtml = doneRows.length ? `<details class="pp-done-group" data-g="done" ${doneOpen || doneRows.some((r) => r.id === openPid) ? 'open' : ''}>
         <summary><span class="todo-pname">Afgewerkte offertes</span><span class="todo-count">${doneRows.length}</span></summary>
         <p class="muted small pp-done-note">Opgemaakt, nog niet verkocht.</p>
         <div class="todo-groups">${doneRows.map(rowHtml).join('')}</div></details>` : '';
-    body = rows.length ? `${openRows.length ? `<div class="todo-groups">${openRows.map(rowHtml).join('')}</div>` : ''}${doneHtml}<p class="muted small center" id="ppNoMatch" hidden>Geen project gevonden.</p>`
+    // onderhoud en losse werken: één vast project per klant, onderaan, standaard dicht
+    const standingHtml = standingRows.length ? `<details class="pp-done-group" data-g="standing" ${standingOpen || standingRows.some((r) => r.id === openPid) ? 'open' : ''}>
+        <summary><span class="todo-pname">🔧 ${STANDING_NAME}</span><span class="todo-count">${standingRows.length}</span></summary>
+        <p class="muted small pp-done-note">Eén vast project per klant, vanzelf aangemaakt voor werk zonder eigen project.</p>
+        <div class="todo-groups">${standingRows.map(rowHtml).join('')}</div></details>` : '';
+    body = rows.length ? `${openRows.length ? `<div class="todo-groups">${openRows.map(rowHtml).join('')}</div>` : ''}${doneHtml}${standingHtml}<p class="muted small center" id="ppNoMatch" hidden>Geen project gevonden.</p>`
       : `<section class="card"><p class="muted">${offer ? 'Nog geen offertes. Tik op + om er een te maken.' : finished ? 'Nog geen afgeronde projecten. Open een project bij Actueel en tik op ✓ Project afronden.' : 'Nog geen projecten.'}</p></section>`;
   }
 
@@ -653,20 +662,20 @@ export function renderProjects(el, { ctx, admin = false, owns = null, main = tru
       const hit = (q ? s.dataset.label.includes(q) : s.dataset.rel === '1') && (!firmFilter || s.dataset.firm === firmFilter);
       s.hidden = !hit; shown += hit;
     });
-    // afgewerkte offertes: bij zoeken open als er iets in gevonden wordt, anders weg
-    const dg = el.querySelector('.pp-done-group');
-    if (dg) {
+    // groepen (afgewerkte offertes, onderhoud en losse werken): bij zoeken open als er iets in gevonden wordt, anders weg
+    el.querySelectorAll('.pp-done-group').forEach((dg) => {
       const hits = dg.querySelectorAll('.todo-project:not([hidden])').length;
       dg.hidden = !hits;
       if (q && hits) dg.open = true;
-      else if (!q) dg.open = doneOpen || !!dg.querySelector(`.todo-project[data-project="${CSS.escape(openPid ?? '')}"]`);
-    }
+      else if (!q) dg.open = (dg.dataset.g === 'standing' ? standingOpen : doneOpen) || !!dg.querySelector(`.todo-project[data-project="${CSS.escape(openPid ?? '')}"]`);
+    });
     const nm = el.querySelector('#ppNoMatch');
     if (nm) nm.hidden = shown > 0;
   };
   filter();
-  const dg = el.querySelector('.pp-done-group');
-  if (dg) dg.querySelector('summary').onclick = () => { doneOpen = !dg.open; };
+  el.querySelectorAll('.pp-done-group').forEach((dg) => {
+    dg.querySelector('summary').onclick = () => { if (dg.dataset.g === 'standing') standingOpen = !dg.open; else doneOpen = !dg.open; };
+  });
   el.querySelectorAll('[data-firm-filter]').forEach((b) => b.onclick = () => {
     firmFilter = b.dataset.firmFilter;
     el.querySelectorAll('[data-firm-filter]').forEach((x) => x.classList.toggle('on', x === b));

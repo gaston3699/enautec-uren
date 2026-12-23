@@ -5,7 +5,7 @@ import { localTime, localToTs, today, projectNumber } from './time.js';
 import { parseTime } from './periods.js';
 import { esc, uid, alive, byName, toast, projectLabel, info } from './ui.js';
 import { confirmDialog } from './update.js';
-import { workTypeOptions, newProjectDialog } from './projects.js';
+import { workTypeOptions, newProjectDialog, isStanding, standingOf, virtualStanding, standingCustomer, ensureStanding, STANDING_NAME } from './projects.js';
 
 const b64uToBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(s.length / 4) * 4, '=')), (c) => c.charCodeAt(0));
 
@@ -218,9 +218,14 @@ export function renderQuestion(el, { q, ctx, answer, planned = [] }) {
   const projOptions = (cid, sel) => {
     const list = projects.filter((p) => (cid ? p.customer_id === cid : true));
     const plannedHere = list.filter((p) => planned.includes(p.id));
-    const pick = sel ?? plannedHere[0]?.id ?? (list.length === 1 ? list[0].id : null);
-    return `<option value="">— ${list.length ? 'kies een project' : 'nog geen project voor deze klant'} —</option>
-      ${list.map((p) => `<option value="${esc(p.id)}" ${p.id === pick ? 'selected' : ''}>${esc(projectLabel(p, ctx.master()))}${planned.includes(p.id) ? ' (gepland)' : ''}</option>`).join('')}<option value="__new">+ Nieuw project…</option>`;
+    // bij een klant: ook "Onderhoud en losse werken" (het vaste project, ook als het nog niet bestaat)
+    const real = cid ? list.filter((p) => !isStanding(p)) : list;
+    const st = cid ? (standingOf(ctx.master(), cid) ?? virtualStanding(cid)) : null;
+    // standaard: het geplande project, anders het enige project van de klant, anders het vaste project
+    const pick = sel ?? plannedHere[0]?.id ?? (real.length === 1 ? real[0].id : !real.length && st ? st.id : null);
+    return `<option value="">— kies een project —</option>
+      ${real.map((p) => `<option value="${esc(p.id)}" ${p.id === pick ? 'selected' : ''}>${esc(projectLabel(p, ctx.master()))}${planned.includes(p.id) ? ' (gepland)' : ''}</option>`).join('')}
+      ${st ? `<option value="${esc(st.id)}" ${st.id === pick ? 'selected' : ''}>🔧 ${STANDING_NAME}${planned.includes(st.id) ? ' (gepland)' : ''}</option>` : ''}<option value="__new">+ Nieuw project…</option>`;
   };
 
   const title = q.kind === 'start' ? 'Aan het werk?' : 'Bij wie ben je?';
@@ -309,10 +314,15 @@ export function renderQuestion(el, { q, ctx, answer, planned = [] }) {
     }
     if (act === 'geen') return answer({ answer: 'geen' });
     const made = createCustomer();
+    // nieuwe klant: enkel het project dat je erbij typte (de keuzelijst hoort bij de vorige klant)
+    let projectId = made ? made.projectId : projSel.value && projSel.value !== '__new' ? projSel.value : null;
+    // "Onderhoud en losse werken" gekozen: het vaste project van de klant bewaren (als het nog niet bestaat)
+    const stCust = standingCustomer(projectId);
+    if (stCust && !projects.some((p) => p.id === projectId)) projectId = ensureStanding(ctx, stCust)?.id ?? projectId;
     const body = {
       answer: act, siteType: inAtelier ? 'atelier' : made || chosen ? 'klant' : q.siteType,
       customerId: made?.customerId ?? chosen, siteId: made?.siteId ?? (inAtelier ? q.siteId : chosenSite),
-      projectId: made?.projectId ?? (projSel.value && projSel.value !== '__new' ? projSel.value : null), workType: wtSel.value || null,
+      projectId, workType: wtSel.value || null,
     };
     if (!inAtelier && !body.customerId) return err('Kies een klant, of maak een nieuwe klant aan.');
     return answer(body);

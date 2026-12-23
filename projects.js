@@ -3,6 +3,9 @@ import { PATHS, EMPTY_MASTER } from './store.js';
 import { esc, uid, alive, byName, info } from './ui.js';
 import { projectNumber } from './time.js';
 import { firmForNew, firmSelect, firmOfProject, ownFirm, defaultFirm } from './firms.js';
+import { standingId, standingCustomer, isStanding, findStanding } from './engine.js';
+
+export { standingId, standingCustomer, isStanding };
 
 /** Standaard soorten werk (de beheerder kan ze aanpassen bij Beheer → Soorten werk) */
 export const DEFAULT_WORK_TYPES = [
@@ -112,6 +115,117 @@ export function createProject(ctx, { name, customerId = null, siteId = null, cod
   };
   ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { (mm.projects ??= []).push(p); });
   return p;
+}
+
+// ---------- Vast project per klant: "Onderhoud en losse werken" ----------
+export const STANDING_NAME = 'Onderhoud en losse werken';
+/** Het lopende vaste project van een klant in de stamgegevens, of null */
+export const standingOf = (master, customerId) => findStanding(alive(master.projects ?? []), customerId);
+/** Nog niet bewaard: hoe het vaste project eruit zal zien (voor namen en keuzelijsten) */
+export const virtualStanding = (customerId) => ({
+  id: standingId(customerId), name: STANDING_NAME, code: '', customer_id: customerId, site_id: null, work_type: null,
+  billing: 'regie', standing: true, active: true, virtual: true,
+});
+/** Project zoeken op id; een vaste id (los-<klant>) die nog niet bestaat geeft het toekomstige vaste project */
+export function findProject(master, id) {
+  if (id == null) return undefined;
+  const p = (master.projects ?? []).find((x) => x.id === id);
+  if (p && !p.deleted) return p;
+  const cid = standingCustomer(id);
+  return cid && (master.customers ?? []).some((c) => c.id === cid) ? virtualStanding(cid) : p;
+}
+/** Vaste id → het bestaande vaste project van die klant (als dat een andere id heeft) */
+export function resolveStanding(master, id) {
+  const cid = standingCustomer(id);
+  if (!cid || (master.projects ?? []).some((x) => x.id === id && !x.deleted && x.active !== false)) return id;
+  return standingOf(master, cid)?.id ?? id;
+}
+/** Stamgegevens aangevuld met de (nog niet bewaarde) vaste projecten uit `ids`, zodat namen en lijsten kloppen */
+export function withStanding(master, ids = []) {
+  const have = new Set((master.projects ?? []).filter((p) => !p.deleted).map((p) => p.id));
+  const extra = [];
+  for (const id of new Set(ids)) {
+    if (!id || have.has(id)) continue;
+    const p = findProject(master, id);
+    if (p?.virtual) { extra.push(p); have.add(id); }
+  }
+  return extra.length ? { ...master, projects: [...(master.projects ?? []), ...extra] } : master;
+}
+
+/**
+ * Het vaste project van een klant bewaren (als het nog niet bestaat) en teruggeven.
+ * Altijd met de vaste id los-<klant>: maken twee toestellen het tegelijk aan (ook offline), dan blijft het één project.
+ * Een verwijderd of afgerond exemplaar met die id wordt terug actief.
+ */
+export function ensureStanding(ctx, customerId) {
+  if (!customerId) return null;
+  const have = standingOf(ctx.master(), customerId);
+  if (have) return have;
+  const id = standingId(customerId);
+  let out = null;
+  ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => {
+    mm.projects ??= [];
+    const old = mm.projects.find((p) => p.id === id);
+    if (old) {
+      Object.assign(old, { deleted: false, active: true, standing: true, updated: Date.now() });
+      out = old;
+      return;
+    }
+    out = {
+      id, number: projectNumber({ created_at: Date.now() }), name: STANDING_NAME, code: '', customer_id: customerId, site_id: null, work_type: null,
+      billing: 'regie', standing: true, active: true, created_by: creator(ctx), created_at: Date.now(), updated: Date.now(),
+    };
+    mm.projects.push(out);
+  });
+  return out;
+}
+
+/**
+ * Vaste ids (los-<klant>) in een lijst blokken of materiaal: het vaste project bewaren en de id
+ * vervangen door die van het bestaande vaste project. Geeft een nieuwe lijst (of dezelfde als er niets was).
+ */
+export function materializeStanding(ctx, list) {
+  if (!Array.isArray(list) || !list.some((x) => standingCustomer(x?.projectId))) return list;
+  const map = new Map();
+  for (const x of list) {
+    const cid = standingCustomer(x?.projectId);
+    if (!cid || map.has(x.projectId)) continue;
+    const real = (ctx.master().projects ?? []).find((p) => p.id === x.projectId && !p.deleted && p.active !== false);
+    map.set(x.projectId, real?.id ?? ensureStanding(ctx, cid)?.id ?? x.projectId);
+  }
+  return list.map((x) => (map.has(x?.projectId) && map.get(x.projectId) !== x.projectId ? { ...x, projectId: map.get(x.projectId) } : x));
+}
+
+/**
+ * Venster "Klant kiezen" (voor "Onderhoud en losse werken" bij een klant).
+ * Geeft de id van de gekozen klant, of null bij annuleren.
+ */
+export function pickCustomerDialog(ctx, { title = 'Onderhoud en losse werken', text = 'Bij welke klant?', customerId = null } = {}) {
+  const customers = alive(ctx.master().customers).sort(byName);
+  return new Promise((resolve) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-backdrop';
+    wrap.innerHTML = `<form class="modal" role="dialog" aria-modal="true" aria-labelledby="pcTitle">
+      <h2 id="pcTitle">🔧 ${esc(title)}${info('Elke klant heeft één vast project voor onderhoud en kleine klusjes zonder eigen project. De uren en het materiaal ervan factureer je per periode (Facturatie → Te factureren).')}</h2>
+      <label class="q-field"><span>${esc(text)}</span><select name="customer" required><option value="">— kies een klant —</option>
+        ${customers.map((c) => `<option value="${esc(c.id)}" ${c.id === customerId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+      <div class="err-slot"></div>
+      <div class="row modal-actions"><button type="button" class="secondary" data-a="cancel">Annuleren</button><button class="primary">Kiezen</button></div></form>`;
+    const done = (v) => { wrap.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') done(null); };
+    const form = wrap.querySelector('form');
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const v = form.elements.customer.value;
+      if (!v) { wrap.querySelector('.err-slot').innerHTML = '<div class="error">Kies een klant.</div>'; return; }
+      done(v);
+    };
+    wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.closest('[data-a=cancel]')) done(null); });
+    document.addEventListener('keydown', onKey);
+    document.body.append(wrap);
+    // de keuzelijst wordt een zoekveld (combo.js): daar meteen kunnen typen
+    requestAnimationFrame(() => (wrap.querySelector('.combo-input') ?? form.elements.customer).focus());
+  });
 }
 
 /**

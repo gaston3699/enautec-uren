@@ -4,7 +4,8 @@ import { localTime, localToTs, dayRange, fmtHours, fmtDate, today, shiftDate, da
 import { PATHS, EMPTY_MASTER } from './store.js';
 import { esc, uid, alive, projectLabel, byName, toast, resolveId, info, fold, matRowHtml, matAddHtml, wireSwipe, initials, suggestOn, queryWords, hasWords, plain } from './ui.js';
 import { confirmDialog, choiceDialog } from './update.js';
-import { workTypeOptions, workTypeName, newProjectDialog, defaultWorkType, workTypesOf, LOAD_WORK_TYPE, SHORT_ATELIER_MIN, needsProject, workTypeNoProject } from './projects.js';
+import { workTypeOptions, workTypeName, newProjectDialog, defaultWorkType, workTypesOf, LOAD_WORK_TYPE, SHORT_ATELIER_MIN, needsProject, workTypeNoProject,
+  resolveStanding, withStanding, materializeStanding, pickCustomerDialog, standingOf, standingId, STANDING_NAME } from './projects.js';
 import { parseTime, weekStart, expectedMinutes, monthDays, holidayName } from './periods.js';
 import { trackHtml, legendHtml, counterHtml, hourRange, gapsOf, dayTotals, savedDays, CAT } from './report.js';
 import { needOf, needHtml, hue, LEAVE, routeUrl, addProjectNeed, updateNeedLine, projectNeedLines } from './calendar.js';
@@ -44,7 +45,7 @@ export function proposal(master, planning, username, date, raw) {
   // antwoorden op "Aan het werk?" en "Bij wie ben je?" verwerken; samengevoegde projecten doorverwijzen
   const loadOk = workTypesOf(master).some((w) => w.id === LOAD_WORK_TYPE.id);
   const out = fillBadgeGaps(applyAnswers(segs, raw?.answers ?? [], { now: date === today() ? Date.now() : null }).segs)
-    .map((s) => (s.projectId ? { ...s, projectId: resolveId(master.projects, s.projectId) } : s))
+    .map((s) => (s.projectId ? { ...s, projectId: resolveStanding(master, resolveId(master.projects, s.projectId)) } : s))
     // korter dan een uur in het atelier (en al afgesloten): voorstellen als laden/lossen
     .map((s) => (loadOk && s.kind === 'atelier' && !s.workType && !s.openBadge && s.end - s.start < SHORT_ATELIER_MIN * MIN ? { ...s, workType: LOAD_WORK_TYPE.id } : s));
   return date === today() ? markRunning(out, Date.now()) : out;
@@ -234,13 +235,15 @@ export const declinedAnswer = (raw) => (startAnswers(raw).at(-1)?.answer.answer 
 
 /** Huidige stand van een dag (bevestigd, aangepast of automatisch voorstel) */
 export function dayState(ctx, username, date, raw) {
-  const master = ctx.master();
+  const base = ctx.master();
   const month = date.slice(0, 7);
   const reg = ctx.store.get(PATHS.reg(month, username), emptyReg(username, month));
   const rec = reg.days[date];
-  const auto = proposal(master, ctx.planning(), username, date, raw);
+  const auto = proposal(base, ctx.planning(), username, date, raw);
   const useSaved = rec && (rec.status === 'bevestigd' || rec.status === 'nietgewerkt' || rec.segmentsEdited);
   const segments = rec?.status === 'nietgewerkt' ? [] : useSaved ? rec.segments : auto;
+  // "Onderhoud en losse werken" dat nog niet bewaard is: mee in de stamgegevens van deze dag (namen, keuzelijsten)
+  const master = withStanding(base, dayProjectIds([...auto, ...(segments ?? [])], rec?.material));
   return {
     date, username, master,
     status: rec?.status === 'bevestigd' ? 'bevestigd' : rec?.status === 'nietgewerkt' ? 'nietgewerkt' : 'voorstel',
@@ -258,7 +261,13 @@ export function dayState(ctx, username, date, raw) {
   };
 }
 
+/** Alle project-ids van een dag (blokken, voorstellen en materiaal) */
+const dayProjectIds = (segs = [], material = []) => [...(segs ?? []).flatMap((s) => [s.projectId, ...(s.candidates ?? [])]), ...(material ?? []).map((m) => m.projectId)];
+
 function saveDay(ctx, username, date, patch) {
+  // uren of materiaal op "Onderhoud en losse werken" van een klant: dat project nu pas echt aanmaken
+  patch = { ...patch };
+  for (const k of ['segments', 'material', 'proposal']) if (Array.isArray(patch[k])) patch[k] = materializeStanding(ctx, patch[k]);
   const month = date.slice(0, 7);
   ctx.store.change(PATHS.reg(month, username), emptyReg(username, month), (reg) => {
     const cur = reg.days[date] ?? { segments: [], material: [] };
@@ -708,7 +717,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
   const sitesById = new Map(master.sites.map((s) => [s.id, s]));
   /** Na het aanmaken van een project: lijsten opnieuw inlezen */
   const refreshMaster = () => {
-    master = ctx.master();
+    master = withStanding(ctx.master(), dayProjectIds(segs, material));
     projects = alive(master.projects).filter((p) => p.active !== false);
   };
   const articles = alive(master.articles).filter((a) => a.active !== false).sort(byName);
@@ -728,7 +737,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
     return `<option value="">— geen project —</option>${current ? opt(current) : ''}
       ${first.length ? `<optgroup label="Voorgesteld">${first.map(opt).join('')}</optgroup>` : ''}
       <optgroup label="Alle projecten">${rest.map(opt).join('')}</optgroup>
-      <option value="__new">+ Nieuw project…</option>`;
+      <option value="__new">+ Nieuw project…</option><option value="__los">🔧 ${STANDING_NAME} bij een klant…</option>`;
   }
 
   function segHtml(s, i, members = [i], pauses = []) {
@@ -1420,7 +1429,26 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
           if (noProj && x.kind !== 'pauze') x.projectId = null;
         }
       }
-      else if (f === 'projectId' && t.value === '__new') {
+      else if (f === 'projectId' && t.value === '__los') {
+        // "Onderhoud en losse werken": klant kiezen (standaard de klant van deze plek)
+        const site = sitesById.get(s.siteId);
+        const cur = master.projects.find((p) => p.id === s.projectId)?.customer_id ?? site?.customer_id ?? null;
+        pickCustomerDialog(ctx, { customerId: cur }).then((cid) => {
+          if (cid) {
+            const pid = standingOf(ctx.master(), cid)?.id ?? standingId(cid);
+            for (const x of mem) if (x === s || x.kind !== 'pauze') x.projectId = pid;
+            if (s.kind === 'werk') {
+              const sorted = [...segs].sort((a, b) => a.start - b.start);
+              const k = sorted.indexOf(s);
+              for (const n of [sorted[k - 1], sorted[k + 1]]) if (n && TRAVEL.has(n.kind) && !n.projectId) n.projectId = pid;
+            }
+            persistSegments();
+          }
+          refreshMaster();
+          draw();
+        });
+        return;
+      } else if (f === 'projectId' && t.value === '__new') {
         const site = sitesById.get(s.siteId);
         newProjectDialog(ctx, { customerId: site?.customer_id ?? null, siteId: site?.id ?? null, workType: s.workType }).then((p) => {
           refreshMaster();
