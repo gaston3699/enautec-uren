@@ -1,5 +1,6 @@
 // Rollen in het beheer.
-//  - Ontwikkelaar (Gaston): ziet alles en kan wisselen met "Bekijk als" (een firma), om elk beheer te testen.
+//  - Ontwikkelaar (Gaston): de baas. Ziet alles en kan wisselen met "Bekijk als" (een firma), om elk beheer te testen.
+//    Gaston blijft altijd ontwikkelaar. Enkel een ontwikkelaar kan iemand het beheerrecht afnemen of een beheerder verwijderen.
 //  - Hoofdbeheerder: beheerder van de standaardfirma (Wouter, Enautec): ook facturatie, offertes en de instellingen.
 //  - Firmabeheerder: beheerder van een andere firma: enkel de eigen firma.
 // Zolang een beheerder geen firma heeft (werkgever, of eigenaar van een firma), of er geen firma's zijn, ziet hij alles, zoals vroeger.
@@ -14,8 +15,14 @@ export const employeeOf = (m, username) => (username ? (m.employees ?? []).find(
 /** Firma van een werknemer: zijn werkgever (veld Firma), anders de firma waarvan hij de zelfstandige (eigenaar) is */
 const firmOfEmployee = (m, e) => (e ? firmsOf(m).find((f) => f.id === e.firm_id) ?? firmsOf(m).find((f) => f.owner && f.owner === e.username) ?? null : null);
 
+/** Vaste ontwikkelaar: kan die functie nooit verliezen en kan niet verwijderd worden */
+export const OWNER_DEVELOPER = 'gaston';
+
+/** Is deze werknemer (record) ontwikkelaar? */
+export const devFlag = (e) => !!e && !e.deleted && (e.username === OWNER_DEVELOPER || yes(e.is_developer));
+
 /** Is deze werknemer ontwikkelaar? */
-export const isDeveloper = (m, username) => yes(employeeOf(m, username)?.is_developer);
+export const isDeveloper = (m, username) => devFlag(employeeOf(m, username));
 
 /** Gekozen "Bekijk als" (firma-id) op dit toestel; '' = alles */
 export function viewAs() {
@@ -37,9 +44,10 @@ export function adminRole(m, username, { view = '' } = {}) {
   const firms = firmsOf(m);
   const main = defaultFirm(m);
   const everything = (developer = false) => ({ all: true, main: true, firm: null, developer, viewing: false });
-  if (!username) return everything();
+  // beheersleutel (geen werknemer): de hoofdsleutel, mag alles, zoals de ontwikkelaar
+  if (!username) return everything(true);
   const e = employeeOf(m, username);
-  const developer = yes(e?.is_developer);
+  const developer = devFlag(e);
   if (developer) {
     const f = firms.find((x) => x.id === view);
     return f ? { all: false, main: f.id === main?.id, firm: f, developer, viewing: true } : everything(true);
@@ -52,7 +60,7 @@ export function adminRole(m, username, { view = '' } = {}) {
 /** Mag deze rol het vinkje "Ontwikkelaar" zetten? Enkel de ontwikkelaar of de hoofdbeheerder (zolang er nog geen ontwikkelaar is) */
 export function canSetDeveloper(m, role) {
   if (role.developer) return true;
-  const hasDev = (m.employees ?? []).some((e) => !e.deleted && yes(e.is_developer));
+  const hasDev = (m.employees ?? []).some(devFlag);
   return !hasDev && role.main && !role.viewing;
 }
 
@@ -77,5 +85,41 @@ export function ownsCustomer(m, role, c) {
 }
 
 /** Tabbladen van het beheer voor een firmabeheerder; al de rest is enkel voor de hoofdbeheerder */
-const FIRM_TABS = new Set(['overzicht', 'planning', 'todo', 'nieuw', 'customers', 'projects', 'instellingen']);
+const FIRM_TABS = new Set(['overzicht', 'planning', 'todo', 'nieuw', 'customers', 'projects', 'employees', 'instellingen']);
 export const canOpenTab = (role, tab) => role.main || FIRM_TABS.has(tab);
+
+// ---------- Werknemers beheren ----------
+
+/** Statuut van een werknemer */
+export const STATUTES = [
+  { id: 'vast', name: 'Vaste werknemer' },
+  { id: 'flexi', name: 'Flexijobber' },
+  { id: 'student', name: 'Vakantiejobber (student)' },
+  { id: 'zelfstandige', name: 'Zelfstandige' },
+];
+
+/** Welke werknemers ziet deze rol bij Werknemers? Hoofdbeheerder en ontwikkelaar: iedereen; firmabeheerder: de eigen mensen */
+export const managesEmployee = (m, role, e) => role.main || seesEmployee(m, role, e);
+
+const isAdminRec = (e) => yes(e?.is_admin);
+
+/**
+ * Mag deze rol een werknemer zo wijzigen? → foutmelding of ''
+ * before: huidige gegevens (null = nieuw), after: nieuwe gegevens, password: nieuw wachtwoord ingevuld
+ */
+export function employeeChangeError(m, role, before, after, { password = false } = {}) {
+  const devBefore = devFlag(before);
+  const devAfter = !!after && (after.username === OWNER_DEVELOPER || yes(after.is_developer));
+  if (before?.username === OWNER_DEVELOPER && !yes(after?.is_developer)) return 'Gaston blijft altijd ontwikkelaar.';
+  if (devBefore !== devAfter && !canSetDeveloper(m, role)) return 'Enkel de ontwikkelaar kan het vinkje "Ontwikkelaar" wijzigen.';
+  if (before && isAdminRec(before) && !yes(after?.is_admin) && !role.developer) return 'Enkel de ontwikkelaar kan iemand het beheerrecht afnemen.';
+  if (before && password && (isAdminRec(before) || devBefore) && !role.developer) return 'Enkel de ontwikkelaar kan een nieuw wachtwoord instellen voor een beheerder.';
+  return '';
+}
+
+/** Mag deze rol deze werknemer verwijderen? → foutmelding of '' */
+export function employeeDeleteError(m, role, e) {
+  if (e?.username === OWNER_DEVELOPER) return 'Gaston kan niet verwijderd worden: hij blijft altijd ontwikkelaar.';
+  if ((isAdminRec(e) || devFlag(e)) && !role.developer) return 'Enkel de ontwikkelaar kan een beheerder verwijderen.';
+  return '';
+}

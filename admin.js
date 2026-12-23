@@ -15,7 +15,7 @@ import { planningHtml, visibleDays, needOf, LEAVE, enableChipDrag, projectNeedLi
 import { renderProjects } from './projecten.js';
 import { confirmDialog } from './update.js';
 import { FIRM_COLORS, firmsOf, firmTag, defaultFirm, firmOfProject } from './firms.js';
-import { adminRole, canSetDeveloper, viewAs, setViewAs, seesEmployee, ownsProject, ownsCustomer, canOpenTab } from './roles.js';
+import { adminRole, canSetDeveloper, viewAs, setViewAs, seesEmployee, ownsProject, ownsCustomer, canOpenTab, STATUTES, managesEmployee, employeeChangeError, employeeDeleteError, devFlag, OWNER_DEVELOPER } from './roles.js';
 import { trackHtml, dayTotals } from './report.js';
 import { hue } from './calendar.js';
 import { esc, uid, alive, byName, projectLabel, toast, copyText, sha256, personPickHtml, info, fold, iosGroup, iosRow, matRowHtml, matAddHtml, wireSwipe, dropFile, listFilterHtml, LIST_SEARCH_MIN } from './ui.js';
@@ -47,11 +47,12 @@ const ENTITIES = {
       { k: 'password', label: 'Nieuw wachtwoord', type: 'password', noList: true, help: 'leeg = ongewijzigd (vergeten? stel hier een nieuw in)' },
       { k: 'loxone_user', label: 'Loxone-gebruiker' },
       { k: 'start_date', label: 'Uren tellen vanaf', type: 'date', noList: true, help: 'leeg = eerste ingegeven dag' },
+      { k: 'statute', label: 'Statuut', type: 'select', options: () => STATUTES },
       { k: 'is_admin', label: 'Beheerder', type: 'bool', def: false },
       { k: 'no_confirm_projects', label: 'Nieuwe projecten zonder bevestiging', type: 'bool', def: false, noList: true, help: 'enkel voor een beheerder: projecten en klanten die hij aanmaakt hoeven niet meer bevestigd te worden' },
       { k: 'own_material', label: 'Eigen materiaal (zelfstandige)', type: 'bool', def: false, noList: true, help: 'bij gebruikt materiaal een vinkje "eigen materiaal": dat rekent hij zelf aan' },
       { k: 'firm_id', label: 'Firma (werkgever)', type: 'select', options: (m) => firmsOf(m), help: 'bij welke firma hij hoort; een beheerder met een firma beheert enkel die firma' },
-      { k: 'is_developer', label: 'Ontwikkelaar', type: 'bool', def: false, help: 'ziet in het beheer alles en kan wisselen met "Bekijk als"' },
+      { k: 'is_developer', label: 'Ontwikkelaar', type: 'bool', def: false, help: 'de baas: ziet in het beheer alles, kan wisselen met "Bekijk als" en als enige een beheerder afzetten of verwijderen' },
       { k: 'has_password', label: 'Wachtwoord', type: 'bool', def: false, noForm: true },
       { k: 'active', label: 'Actief', type: 'bool' },
     ],
@@ -148,7 +149,7 @@ const boolOf = (v, f) => {
 
 const fieldValue = (f, row, m) => {
   if (f.render) return f.render(row, m);
-  if (f.type === 'bool') return boolOf(row[f.k], f) ? '✔' : '—';
+  if (f.type === 'bool') return boolOf(f.value ? f.value(row) : row[f.k], f) ? '✔' : '—';
   if (f.type === 'coords') {
     if (row.lat == null) return `<span class="pill warn">${row.geo === 'niet gevonden' ? 'adres niet gevonden' : 'ontbreekt'}</span>`;
     return `<a href="https://www.google.com/maps?q=${row.lat},${row.lon}" target="_blank" rel="noopener">kaart</a>${row.geo === 'straat' ? ' <span class="pill warn" title="Enkel de straat werd gevonden, niet het huisnummer">controleer</span>' : ''}${row.overlap && row.active === false ? ` <span class="pill warn" title="Zelfde plaats als ${esc(row.overlap)}: deze zone staat uit">= ${esc(row.overlap)}</span>` : ''}`;
@@ -159,7 +160,7 @@ const fieldValue = (f, row, m) => {
 
 function fieldInput(f, row, m) {
   const v = f.value ? f.value(row) : row?.[f.k];
-  if (f.type === 'bool') return `<input type="checkbox" class="ios-switch" name="${f.k}" ${boolOf(v, f) ? 'checked' : ''}>`;
+  if (f.type === 'bool') return `<input type="checkbox" class="ios-switch" name="${f.k}" ${boolOf(v, f) ? 'checked' : ''} ${f.disabled?.(row) ? `disabled title="${esc(f.disabledWhy ?? '')}"` : ''}>${f.disabled?.(row) && f.disabledWhy ? `<small class="muted">${esc(f.disabledWhy)}</small>` : ''}`;
   if (f.type === 'select') {
     return `<select name="${f.k}" ${f.req ? 'required' : ''}><option value="">—</option>${f.options(m, row).map((o) => `<option value="${esc(o.id)}" ${o.id === v ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`;
   }
@@ -313,13 +314,36 @@ export class Admin {
     const role = this.role();
     const scoped = !role.all && (name === 'customers' || name === 'projects');
     const curFirm = (r) => (!r ? role.firm?.id : name === 'projects' ? firmOfProject(this.ctx.master(), r)?.id : r.firm_id || defaultFirm(this.ctx.master())?.id);
-    const ent = !scoped ? base : {
+    let ent = !scoped ? base : {
       ...base,
       fields: base.fields.map((f) => (f.k !== 'firm_id' ? f : {
         ...f, req: true, value: curFirm,
         options: (mm, r) => firmsOf(mm).filter((x) => x.id === role.firm.id || x.id === curFirm(r)),
       })),
     };
+    // werknemers: firmabeheerder enkel de eigen mensen (nieuwe krijgen zijn firma); de ontwikkelaar is de baas
+    const empScoped = name === 'employees' && !role.main;
+    if (name === 'employees') {
+      const mm0 = this.ctx.master();
+      const isAdm = (r) => boolOf(r?.is_admin, { def: false });
+      ent = {
+        ...ent,
+        fields: ent.fields.map((f) => {
+          if (f.k === 'firm_id' && empScoped) {
+            return { ...f, req: true, value: (r) => r?.firm_id || role.firm.id, options: (mm, r) => firmsOf(mm).filter((x) => x.id === role.firm.id || x.id === r?.firm_id) };
+          }
+          if (f.k === 'is_developer') {
+            if (!canSetDeveloper(mm0, role)) return { ...f, noForm: true, value: (r) => devFlag(r) };
+            return { ...f, value: (r) => devFlag(r), disabled: (r) => r?.username === OWNER_DEVELOPER, disabledWhy: 'Gaston blijft altijd ontwikkelaar' };
+          }
+          if (f.k === 'is_admin' && !role.developer) {
+            return { ...f, disabled: (r) => !!r && isAdm(r), disabledWhy: 'Enkel de ontwikkelaar kan het beheerrecht afnemen' };
+          }
+          if (f.k === 'password' && !role.developer && edit && (isAdm(edit) || devFlag(edit))) return { ...f, noForm: true };
+          return f;
+        }),
+      };
+    }
     // eerste keer: de standaard soorten werk in de stamgegevens zetten, zodat ze aanpasbaar zijn
     if (name === 'workTypes' && !(this.ctx.master().workTypes ?? []).length) {
       this.ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { mm.workTypes = DEFAULT_WORK_TYPES.map((w) => ({ ...w, active: true, updated: Date.now() })); });
@@ -329,7 +353,8 @@ export class Admin {
       this.ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => { mm.workTypes = [...(mm.workTypes ?? []), { ...LOAD_WORK_TYPE, active: true, updated: Date.now() }]; });
     }
     const m = this.ctx.master();
-    const rows = alive(m[name]).filter((r) => !scoped || (name === 'customers' ? ownsCustomer(m, role, r) : ownsProject(m, role, r))).sort(byName);
+    const rows = alive(m[name]).filter((r) => (!scoped || (name === 'customers' ? ownsCustomer(m, role, r) : ownsProject(m, role, r)))
+      && (!empScoped || managesEmployee(m, role, r))).sort(byName);
     // alles dichtgeklapt; open blijft open als je een ander deel opent (geen accordeon)
     view.innerHTML = `
       <section class="card fold-card">
@@ -377,8 +402,10 @@ export class Admin {
         rec.id = rec.username;
       }
       if (name === 'sites' && rec.type === 'thuis' && !rec.employee_id) return err('Kies de werknemer bij een thuisadres.');
-      if (name === 'employees' && !!rec.is_developer !== boolOf(edit?.is_developer, { def: false }) && !canSetDeveloper(m, this.role())) {
-        return err('Enkel de ontwikkelaar kan het vinkje "Ontwikkelaar" wijzigen.');
+      if (name === 'employees') {
+        if (rec.username === OWNER_DEVELOPER) rec.is_developer = true;
+        const problem = employeeChangeError(m, role, edit ?? null, rec, { password: !!rec.password });
+        if (problem) return err(problem);
       }
       if (name === 'sites') {
         const coordsText = form.elements.coords.value.trim();
@@ -409,7 +436,7 @@ export class Admin {
         if (this.hasServer()) {
           try {
             const out = await this.server(`/api/admin/employees/${encodeURIComponent(rec.username)}`, {
-              method: 'PUT', body: JSON.stringify({ name: rec.name, loxone_user: rec.loxone_user, is_admin: !!rec.is_admin, ...(password ? { password } : {}) }),
+              method: 'PUT', body: JSON.stringify({ name: rec.name, loxone_user: rec.loxone_user, is_admin: !!rec.is_admin, is_developer: devFlag(rec), ...(password ? { password } : {}) }),
             });
             rec.has_password = !!out?.has_password;
             newPassword = password || null;
@@ -481,8 +508,12 @@ export class Admin {
     view.querySelector('[data-act=cancel]')?.addEventListener('click', () => this.entity(view, name));
     view.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => { this.entity(view, name, rows.find((r) => r.id === b.dataset.edit)); window.scrollTo({ top: 0, behavior: 'smooth' }); });
     view.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => {
-      if (!confirm('Verwijderen? Tip: vink liever "Actief" uit, dan blijft de geschiedenis kloppen.')) return;
       const id = b.dataset.del;
+      if (name === 'employees') {
+        const problem = employeeDeleteError(m, role, rows.find((r) => r.id === id));
+        if (problem) { toast(problem, 'err'); return; }
+      }
+      if (!confirm('Verwijderen? Tip: vink liever "Actief" uit, dan blijft de geschiedenis kloppen.')) return;
       this.ctx.store.change(PATHS.master, EMPTY_MASTER(), (mm) => {
         const r = mm[name].find((x) => x.id === id);
         if (r) Object.assign(r, { deleted: true, updated: Date.now() });
@@ -1689,8 +1720,9 @@ export class Admin {
         ${iosGroup([
           iosRow({ icon: '👤', color: '#007aff', label: 'Klanten', value: String(alive(m.customers).filter((c) => ownsCustomer(m, role, c)).length), href: '#beheer/customers' }),
           iosRow({ icon: '🏗', color: '#ff9500', label: 'Projecten', value: String(alive(m.projects).filter((p) => ownsProject(m, role, p)).length), href: '#beheer/projects' }),
+          iosRow({ icon: '👷', color: '#ff2d55', label: 'Werknemers', sub: 'ook flexi- en vakantiejobbers', value: String(alive(m.employees).filter((e) => managesEmployee(m, role, e)).length), href: '#beheer/employees' }),
         ], { header: `Gegevens van ${esc(role.firm.name)}` })}
-        <p class="muted small center">De algemene instellingen (werknemers, verbindingen, regels, tarieven, …) zijn enkel voor de hoofdbeheerder.</p>`;
+        <p class="muted small center">De algemene instellingen (badges, bestelwagens, verbindingen, regels, tarieven, …) zijn enkel voor de hoofdbeheerder.</p>`;
       this.ctx.ownSettings?.(view.querySelector('#ownSettings'));
       return;
     }
