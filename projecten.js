@@ -80,7 +80,8 @@ export async function materialSuggest(ctx, q) {
 /** 📦 Materiaal gebruikt: alles wat ooit op dit project gebruikt werd (door iedereen), standaard dicht */
 export function usedSectionHtml(ctx, pid, { key = pid } = {}) {
   const body = `<div class="pp-used-body" data-pid="${esc(pid)}"><p class="muted small">Laden…</p></div>
-    <form class="need-add pp-used-add" data-pid="${esc(pid)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Gebruikt materiaal toevoegen (vandaag)" aria-label="Gebruikt materiaal toevoegen, bv. 10 m kabel" autocomplete="off" enterkeyhint="done"></label>
+    <form class="need-add pp-used-add" data-pid="${esc(pid)}"><label><span class="need-plus" aria-hidden="true">+</span><input name="t" placeholder="Gebruikt materiaal toevoegen (vandaag)" aria-label="Gebruikt materiaal toevoegen, bv. kabel" autocomplete="off" enterkeyhint="next"></label>
+      <input name="q" class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" placeholder="1" aria-label="Aantal" enterkeyhint="enter" autocomplete="off">
       </form>`;
   return fold(`pp-used-${key}`, '📦 Materiaal gebruikt', body, { open: false, cls: 'pp-sec pp-used' });
 }
@@ -346,6 +347,9 @@ export function wireProjectPanel(el, ctx, { redraw }) {
     } else {
       // gebruikt materiaal: vandaag, op naam van wie het toevoegt (met eventuele foto's)
       const line = parseNeedLine(v);
+      // aantal uit het vakje Aantal (gaat voor), anders vooraan getypt ("10 m kabel"), anders 1
+      const qIn = Number(String(f.elements.q?.value ?? '').replace(',', '.'));
+      if (f.elements.q?.value && Number.isFinite(qIn) && qIn > 0) line.qty = qIn;
       const files = [...(f.querySelector('input[type=file]')?.files ?? [])];
       let photos = [];
       if (files.length) { toast('Foto\'s opslaan…'); try { photos = await uploadPhotos(ctx, files, me, 'mat', pid); } catch (err) { toast(err.message, 'err'); } }
@@ -559,11 +563,32 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       const f = input.closest('form');
       const typed = parseNeedLine(input.value);
       f._pick = data;
-      // het getypte aantal (en de eenheid) blijft staan, bv. "10 m" + gekozen kabel
-      input.value = `${typed.qty != null ? `${String(typed.qty).replace('.', ',')} ${typed.unit ? `${typed.unit} ` : ''}` : ''}${data.description}`;
-      input.focus();
+      // een vooraan getypt aantal ("10 m kabel") gaat naar het vakje Aantal; dan meteen naar het aantal
+      // (de eenheid komt van het gekozen artikel)
+      input.value = data.description;
+      if (typed.qty != null && f.elements.q) f.elements.q.value = String(typed.qty);
+      focusQty(f);
     },
   }));
+  // Enter in het artikel → naar het aantal; Enter in het aantal → toevoegen en een nieuwe lege lijn
+  // (niet tijdens het opvangen: een gekozen voorstel in de lijst gaat voor)
+  const focusQty = (f) => setTimeout(() => {
+    const q = f.isConnected ? f.elements.q : null;
+    if (!q) return;
+    q.focus();
+    try { q.select(); } catch { /* geen selectie bij een getalveld */ }
+  }, 0);
+  const onKey = (e) => {
+    if (e.key !== 'Enter') return;
+    const f = e.target.closest?.('form.pp-used-add');
+    if (!f) return;
+    e.preventDefault();
+    if (e.target.name === 't') { if (e.target.value.trim()) focusQty(f); return; }
+    if (e.target.name === 'q') f.requestSubmit();
+  };
+  el.removeEventListener('keydown', el._ppKey);
+  el._ppKey = onKey;
+  el.addEventListener('keydown', onKey);
   // al open (bv. na hertekenen): meteen laden
   el.querySelectorAll('details.pp-used[open]').forEach(loadUsed);
   loadPhotos(ctx, el);
