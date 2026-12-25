@@ -3,7 +3,7 @@
 // naar OneDrive in <map facturen>/<jaar>/Q<kwartaal> volgens de factuurdatum. Enkel voor het beheer.
 import { esc, info, toast, alive, projectLabel } from './ui.js';
 import { today, localTime, fmtDate, isDate, datesBetween, shiftDate } from './time.js';
-import { workTypeName, isDone } from './projects.js';
+import { workTypeName, workTypesOf, isDone } from './projects.js';
 import { KINDS } from './engine.js';
 import { invoiceFolder } from './msdrive.js';
 import { openBook, salePrice, marginOf, priceKey, round2, parseInput, searchItems, priceOf } from './prijzen.js';
@@ -46,13 +46,19 @@ export function gatherProject(master, regs, pid, from, to) {
   return { segs, mats, open };
 }
 
+/** Uurregel waar een stuk werk bij hoort: 'atelier' of 'type:<soort werk>' */
+export function hourKey(s, cfg) {
+  const atelier = s.kind === 'atelier' && s.workType === ATELIER_TYPE && cfg.atelier != null;
+  return atelier ? 'atelier' : `type:${s.workType ?? ''}`;
+}
+
 /** Uren per soort werk. Atelier-tarief enkel voor elektrische werken in het atelier. */
 export function hourLines(master, segs, cfg) {
   const groups = new Map();
   for (const s of segs) {
     if (!WORK_KINDS.has(s.kind)) continue;
-    const atelier = s.kind === 'atelier' && s.workType === ATELIER_TYPE && cfg.atelier != null;
-    const key = atelier ? 'atelier' : `type:${s.workType ?? ''}`;
+    const key = hourKey(s, cfg);
+    const atelier = key === 'atelier';
     const g = groups.get(key) ?? { key, label: atelier ? 'Atelier' : (workTypeName(master, s.workType) || 'Werkuren'), min: 0, rate: atelier ? cfg.atelier : cfg.rates?.[s.workType] ?? null };
     g.min += Math.round((s.end - s.start) / 60000);
     groups.set(key, g);
@@ -123,6 +129,34 @@ export function buildConcept(master, data, cfg, lists) {
   return { hours: hourLines(master, data.segs, cfg), travel, km, mats };
 }
 
+// ---------- Concept bewaren en later afwerken ----------
+// Een concept bewaart enkel wat je zelf aanpaste (ov). Bij het openen wordt het concept opnieuw opgebouwd uit
+// de bevestigde uren (zo komen nieuwe dagen mee) en daarna komen je aanpassingen er weer op.
+/** Sleutel van één stuk werk (om het soort werk ervan te onthouden) */
+export const segKey = (s) => `${s.date}|${s.employee}|${s.start}`;
+/** Gekozen soort werk toepassen op de uren; ook de urenlijst toont dan het nieuwe soort werk */
+export function applySegTypes(data, segTypes = {}) {
+  return { ...data, segs: data.segs.map((s) => (segTypes[segKey(s)] ? { ...s, workType: segTypes[segKey(s)] } : s)) };
+}
+/** Alle uren van een uurregel een ander soort werk geven → nieuwe segTypes */
+export function setLineType(data, cfg, segTypes, lineKey, workType) {
+  const out = { ...segTypes };
+  for (const s of applySegTypes(data, segTypes).segs) if (WORK_KINDS.has(s.kind) && hourKey(s, cfg) === lineKey) out[segKey(s)] = workType;
+  return out;
+}
+/** Concept opbouwen en de eigen aanpassingen erop zetten. → { data, concept } */
+export function composeConcept(master, data0, cfg, lists, ov = {}) {
+  const data = applySegTypes(data0, ov.segTypes);
+  const c = buildConcept(master, data, cfg, lists);
+  for (const l of c.hours) Object.assign(l, ov.hours?.[l.key] ?? {});
+  Object.assign(c.travel, ov.travel ?? {});
+  Object.assign(c.km, ov.km ?? {});
+  for (const l of c.mats) Object.assign(l, ov.mats?.[l.key] ?? {});
+  return { data, concept: c };
+}
+/** Toont het concept verplaatsing en km? Enkel als er verplaatsing of km is, of als je die zelf toevoegde. */
+export const showTravel = (c, ov = {}) => !!(ov.showTravel || c.travel.qty || c.km.qty);
+
 // ---------- Register van de facturen (OneDrive) ----------
 const registerPath = (folders) => `${folders.facturen}/facturen.json`;
 async function readRegister(drive, folders) {
@@ -146,6 +180,29 @@ async function addToRegister(drive, folders, entry) {
     try { await drive.writeJson(registerPath(folders), { invoices: [...list, entry] }, eTag); return; } catch (e) { if (!e.conflict) throw e; }
   }
   throw new Error('Het register van de facturen kon niet bijgewerkt worden. Probeer opnieuw.');
+}
+
+// ---------- Concepten (OneDrive, naast het register) ----------
+const draftsPath = (folders) => `${folders.facturen}/concepten.json`;
+async function readDrafts(drive, folders) {
+  const r = await drive.readJson(draftsPath(folders));
+  return { map: r?.data?.drafts ?? {}, eTag: r?.eTag ?? null };
+}
+/** Concepten per project aanpassen (fn(map)), met opnieuw proberen als het intussen elders gewijzigd werd */
+async function changeDrafts(drive, folders, fn) {
+  for (let i = 0; i < 3; i++) {
+    const { map, eTag } = await readDrafts(drive, folders);
+    fn(map);
+    try { await drive.writeJson(draftsPath(folders), { drafts: map }, eTag); return map; } catch (e) { if (!e.conflict) throw e; }
+  }
+  throw new Error('Het concept kon niet bewaard worden. Probeer opnieuw.');
+}
+/** Alle concepten (per project) */
+export async function draftsOf(ctx) {
+  const drive = ctx.officeDrive?.();
+  if (!drive) return {};
+  const folders = await ctx.msFolders();
+  return folders.facturen ? (await readDrafts(drive, folders)).map : {};
 }
 
 // ---------- PDF ----------
@@ -267,18 +324,28 @@ export async function invoiceView(view, ctx, { loadRegs }) {
   const running = regie.filter((p) => !isDone(p)).sort(byLabel);
   const done = regie.filter(isDone).sort(byLabel);
   let register = [];
-  try { register = (await readRegister(drive, folders)).list; } catch (e) { toast(e.message, 'err'); }
+  let drafts = {};
+  try {
+    [register, drafts] = await Promise.all([readRegister(drive, folders).then((r) => r.list), readDrafts(drive, folders).then((r) => r.map)]);
+  } catch (e) { toast(e.message, 'err'); }
   const lastOf = (pid) => register.filter((r) => r.projectId === pid).sort((a, b) => b.to.localeCompare(a.to))[0] ?? null;
+  // periode van een concept: zelfde begin; tot vandaag, tenzij je zelf een einddatum koos
+  const periodOf = (pid, from) => {
+    const d = drafts[pid];
+    const l = lastOf(pid);
+    return { pid, from: d?.from ?? from ?? (l ? shiftDate(l.to, 1) : `${today().slice(0, 7)}-01`), to: d && !d.toAuto ? d.to : today(), date: d?.date ?? today() };
+  };
   form ??= { pid: '', from: `${today().slice(0, 7)}-01`, to: today(), date: today() };
-  // vanuit "Te factureren": dat project meteen kiezen, vanaf de dag na de vorige bijlage
+  // vanuit "Te factureren": dat project meteen kiezen, vanaf de dag na de vorige bijlage tot vandaag, en meteen het concept maken
+  let autoOpen = false;
   if (preset?.pid) {
-    const l = lastOf(preset.pid);
-    form = { ...form, pid: preset.pid, from: preset.from ?? (l ? shiftDate(l.to, 1) : form.from), to: today() };
+    form = periodOf(preset.pid, preset.from);
     preset = null;
+    autoOpen = true;
   }
   const opt = (p) => `<option value="${esc(p.id)}" ${p.id === form.pid ? 'selected' : ''}>${esc(projectLabel(p, m))}</option>`;
 
-  view.innerHTML = `<section class="card"><h2>Factuurbijlage maken${info('Voor projecten in regie. Enkel bevestigde dagen. Je ziet eerst een concept dat je kan aanpassen; pas bij Afronden komen de bijlage en de urenlijst op OneDrive.')}</h2>
+  view.innerHTML = `<section class="card"><h2>Factuurbijlage maken${info('Voor projecten in regie. Enkel bevestigde dagen. Je ziet eerst een concept dat je kan aanpassen; het concept wordt bewaard, zodat je het later kan afwerken (bij Te factureren). Pas bij Afronden komen de bijlage en de urenlijst op OneDrive.')}</h2>
     <form class="form-grid" id="fbForm">
       <label style="grid-column:1/-1"><span>Project</span><select name="pid" required><option value="">— kies een project —</option>${running.map(opt).join('')}${done.length ? `<optgroup label="Afgerond">${done.map(opt).join('')}</optgroup>` : ''}</select></label>
       <label><span>Van</span><input type="date" name="from" value="${form.from}" required></label>
@@ -290,13 +357,16 @@ export async function invoiceView(view, ctx, { loadRegs }) {
   const f = view.querySelector('#fbForm');
   const last = view.querySelector('#fbLast');
   const showLast = () => {
-    const l = lastOf(f.elements.pid.value);
-    last.innerHTML = l ? `Vorige bijlage voor dit project: ${esc(fmtDate(l.from, { day: 'numeric', month: 'short' }))} tot ${esc(dLong(l.to))} (factuurdatum ${esc(dLong(l.date))}).` : '';
+    const pid = f.elements.pid.value;
+    const l = lastOf(pid);
+    const d = drafts[pid];
+    last.innerHTML = [l ? `Vorige bijlage voor dit project: ${esc(fmtDate(l.from, { day: 'numeric', month: 'short' }))} tot ${esc(dLong(l.to))} (factuurdatum ${esc(dLong(l.date))}).` : '',
+      d ? `📝 Er is een concept voor dit project (bewaard ${esc(new Date(d.updated).toLocaleString('nl-BE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}): Concept maken opent het, met je aanpassingen.` : ''].filter(Boolean).join('<br>');
   };
   showLast();
   f.elements.pid.onchange = () => {
-    const l = lastOf(f.elements.pid.value);
-    if (l) f.elements.from.value = shiftDate(l.to, 1);
+    const p2 = periodOf(f.elements.pid.value);
+    f.elements.from.value = p2.from; f.elements.to.value = p2.to; f.elements.date.value = p2.date;
     showLast();
   };
   f.onsubmit = async (e) => {
@@ -308,15 +378,31 @@ export async function invoiceView(view, ctx, { loadRegs }) {
     box.innerHTML = '<p class="muted">Uren en materiaal ophalen…</p>';
     try {
       const [regs] = await Promise.all([loadRegs(form.from, form.to), listsP.then(() => book.allLists())]);
-      const data = gatherProject(ctx.master(), regs, form.pid, form.from, form.to);
-      const concept = buildConcept(ctx.master(), data, book.cfg, book.lists);
+      const data0 = gatherProject(ctx.master(), regs, form.pid, form.from, form.to);
       const overlap = register.filter((r) => r.projectId === form.pid && r.from <= form.to && r.to >= form.from);
-      conceptView(box, { ctx, book, drive, folders, data, concept, overlap, form: { ...form }, onDone: () => invoiceView(view, ctx, { loadRegs }) });
+      // het concept meteen bewaren (met de aanpassingen van vroeger, als die er zijn)
+      const fm = { ...form };
+      const draft = { ...(drafts[fm.pid] ?? {}), pid: fm.pid, from: fm.from, to: fm.to, date: fm.date, toAuto: fm.to === today(), ov: drafts[fm.pid]?.ov ?? {} };
+      const save = async () => {
+        draft.updated = Date.now(); draft.by = ctx.me?.()?.username ?? 'beheer';
+        try { drafts = await changeDrafts(drive, folders, (mp) => { mp[fm.pid] = { ...draft }; }); } catch (err) { toast(`Concept niet bewaard: ${err.message}`, 'err'); }
+      };
+      const remove = async () => { drafts = await changeDrafts(drive, folders, (mp) => { delete mp[fm.pid]; }); };
+      save();
+      conceptView(box, { ctx, book, drive, folders, data0, draft, save, remove, overlap, form: fm, onDone: () => invoiceView(view, ctx, { loadRegs }) });
     } catch (err) { box.innerHTML = `<div class="card error">${esc(err.message)}</div>`; }
   };
+  if (autoOpen) f.requestSubmit();
 }
 
-function conceptView(box, { ctx, book, drive, folders, data, concept, overlap, form: fm, onDone }) {
+function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remove, overlap, form: fm, onDone }) {
+  const ov = draft.ov;
+  let data; let concept;
+  const compose = () => { ({ data, concept } = composeConcept(ctx.master(), data0, book.cfg, book.lists, ov)); };
+  compose();
+  // aanpassingen kort na elkaar: één keer bewaren
+  let saveT = null;
+  const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(save, 600); };
   const m = ctx.master();
   const p = m.projects.find((x) => x.id === fm.pid);
   const customer = m.customers.find((c) => c.id === p?.customer_id) ?? null;
@@ -336,13 +422,13 @@ function conceptView(box, { ctx, book, drive, folders, data, concept, overlap, f
       ${!data.segs.length && !data.mats.length ? '<p class="warn-text">Geen bevestigde uren of materiaal voor dit project in deze periode.</p>' : ''}
       <h3>Uren</h3>
       ${concept.hours.length ? `<table class="fb-table"><thead><tr><th>Soort werk</th><th class="num">Uren</th><th class="num">Tarief</th><th class="num">Bedrag</th></tr></thead><tbody>
-        ${concept.hours.map((l, i) => `<tr><td>${esc(l.label)}</td><td class="num">${inp(`data-h="${i}" data-f="qty"`, l.qty)}</td><td class="num">${inp(`data-h="${i}" data-f="rate" class="${l.rate == null ? 'bad' : ''}"`, l.rate)}</td><td class="num">${eur(lineAmount(l.qty, l.rate))}</td></tr>`).join('')}
+        ${concept.hours.map((l, i) => `<tr><td>${typeSelect(l, i)}</td><td class="num">${inp(`data-h="${i}" data-f="qty"`, l.qty)}</td><td class="num">${inp(`data-h="${i}" data-f="rate" class="${l.rate == null ? 'bad' : ''}"`, l.rate)}</td><td class="num">${eur(lineAmount(l.qty, l.rate))}</td></tr>`).join('')}
         </tbody></table>` : '<p class="muted small">Geen werkuren.</p>'}
-      <h3>Verplaatsing</h3>
+      ${showTravel(concept, ov) ? `<h3>Verplaatsing</h3>
       <table class="fb-table"><tbody>
         <tr><td>Verplaatsing (u)</td><td class="num">${inp('data-t="travel" data-f="qty"', concept.travel.qty)}</td><td class="num">${inp(`data-t="travel" data-f="rate" class="${concept.travel.qty && concept.travel.rate == null ? 'bad' : ''}"`, concept.travel.rate)}</td><td class="num">${eur(lineAmount(concept.travel.qty, concept.travel.rate))}</td></tr>
         <tr><td>Kilometers</td><td class="num">${inp('data-t="km" data-f="qty"', concept.km.qty)}</td><td class="num">${inp(`data-t="km" data-f="rate" class="${concept.km.qty && concept.km.rate == null ? 'bad' : ''}"`, concept.km.rate)}</td><td class="num">${eur(lineAmount(concept.km.qty, concept.km.rate))}</td></tr>
-      </tbody></table>
+      </tbody></table>` : `<p class="muted small">Geen verplaatsing of km in deze periode. <button type="button" class="link small" data-act="add-travel">＋ Verplaatsing of km toevoegen</button></p>`}
       <h3>Materiaal${info('Netto = prijslijst (of zelf ingevuld). De marge kan je hier per regel aanpassen voor deze factuur; met 📌 bewaar je ze als marge van dat artikel.')}</h3>
       ${concept.mats.length ? `<div class="table-wrap"><table class="fb-table fb-mats"><thead><tr><th>Omschrijving</th><th class="num">Aantal</th><th class="num">Netto</th><th class="num">Marge %</th><th class="num">Prijs</th><th class="num">Bedrag</th></tr></thead><tbody>
         ${concept.mats.map((l, i) => `<tr class="${l.net == null ? 'fb-bad' : ''}"><td><b>${esc(l.desc)}</b><br><small class="muted">${l.match ? `${esc(book.lists[l.match.supplier]?.name ?? l.match.supplier)} · ${esc(l.match.code)}${norm(l.match.desc) !== norm(l.desc) ? ` · ${esc(l.match.desc)}` : ''}` : 'geen prijs gevonden'}</small>
@@ -357,9 +443,19 @@ function conceptView(box, { ctx, book, drive, folders, data, concept, overlap, f
         <div><span>Uren</span><b>${eur(t.hours)}</b></div><div><span>Verplaatsing en km</span><b>${eur(t.travel)}</b></div><div><span>Materiaal</span><b>${eur(t.material)}</b></div>
         <div class="fb-total"><span>Totaal excl. btw</span><b>${eur(t.total)}</b></div></div>
       ${missingRate.length || unpriced.length ? `<p class="warn-text small">Nog in te vullen: ${[missingRate.length ? `${missingRate.length} tarief/tarieven` : '', unpriced.length ? `${unpriced.length} materiaalprijs/-prijzen` : ''].filter(Boolean).join(' en ')} (rood).</p>` : ''}
-      <div class="row"><button type="button" class="primary" data-act="finish" ${data.segs.length || data.mats.length ? '' : 'disabled'}>Afronden en op OneDrive zetten</button><button type="button" class="secondary" data-act="preview">PDF bekijken</button></div>
+      <div class="row"><button type="button" class="primary" data-act="finish" ${data.segs.length || data.mats.length ? '' : 'disabled'}>Afronden en op OneDrive zetten</button><button type="button" class="secondary" data-act="preview">PDF bekijken</button>
+        <span style="flex:1"></span><button type="button" class="link danger small" data-act="drop">Concept wissen</button></div>
+      <p class="muted small">📝 Concept bewaard: je kan het later verder afwerken bij <a href="#beheer/tefactureren">Te factureren</a>. Nieuwe bevestigde dagen tot vandaag komen er dan vanzelf bij.</p>
       <div id="fbOut"></div></section>`;
     wire();
+  };
+  // soort werk per uurregel: andere keuze = alle uren van die regel krijgen dat soort werk (ook in de urenlijst)
+  const typeSelect = (l, i) => {
+    const types = workTypesOf(m);
+    const cur = l.key === 'atelier' ? ATELIER_TYPE : l.key.slice(5);
+    const known = types.some((w) => w.id === cur);
+    return `${l.key === 'atelier' ? '<small class="muted">Atelier · </small>' : ''}<select class="fb-type" data-type="${i}" data-native aria-label="Soort werk">
+      ${known ? '' : `<option value="${esc(cur)}" selected>${esc(l.label)}</option>`}${types.map((w) => `<option value="${esc(w.id)}" ${w.id === cur ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>`;
   };
 
   const wire = () => {
@@ -367,11 +463,27 @@ function conceptView(box, { ctx, book, drive, folders, data, concept, overlap, f
       const v = el.value.trim() === '' ? null : num(el.value);
       if (el.value.trim() && (v === null || v < 0)) { toast('Vul een geldig getal in.', 'err'); return; }
       const f = el.dataset.f;
-      if (el.dataset.h != null) concept.hours[Number(el.dataset.h)][f] = v;
-      else if (el.dataset.t) concept[el.dataset.t][f] = v;
-      else if (el.dataset.m != null) { const l = concept.mats[Number(el.dataset.m)]; l[f] = f === 'margin' ? v ?? 0 : v; }
-      draw();
+      // onthouden in het concept (per uurregel, verplaatsing/km of materiaalregel)
+      const put = (group, key, val) => { ov[group] ??= {}; if (key == null) ov[group][f] = val; else ov[group][key] = { ...(ov[group][key] ?? {}), [f]: val }; };
+      if (el.dataset.h != null) put('hours', concept.hours[Number(el.dataset.h)].key, v);
+      else if (el.dataset.t) { ov[el.dataset.t] = { ...(ov[el.dataset.t] ?? {}), [f]: v }; ov.showTravel = true; }
+      else if (el.dataset.m != null) put('mats', concept.mats[Number(el.dataset.m)].key, f === 'margin' ? v ?? 0 : v);
+      compose(); draw(); saveSoon();
     });
+    box.querySelectorAll('select[data-type]').forEach((s) => s.onchange = () => {
+      const l = concept.hours[Number(s.dataset.type)];
+      ov.segTypes = setLineType(data0, book.cfg, ov.segTypes ?? {}, l.key, s.value);
+      // aangepaste uren of tarief van die regel horen niet meer bij het nieuwe soort werk
+      if (ov.hours) { delete ov.hours[l.key]; delete ov.hours[`type:${s.value}`]; }
+      compose(); draw(); saveSoon();
+      toast('Soort werk aangepast, ook in de urenlijst', 'ok');
+    });
+    box.querySelector('[data-act=add-travel]')?.addEventListener('click', () => { ov.showTravel = true; draw(); saveSoon(); });
+    box.querySelector('[data-act=drop]').onclick = async () => {
+      if (!(await confirmDialog({ title: 'Concept wissen?', text: 'Je aanpassingen in dit concept gaan verloren. De uren en het materiaal zelf blijven.', ok: 'Wissen', cancel: 'Annuleren' }))) return;
+      clearTimeout(saveT);
+      try { await remove(); toast('Concept gewist', 'ok'); onDone(); } catch (e) { toast(e.message, 'err'); }
+    };
     box.querySelectorAll('[data-pin]').forEach((b) => b.onclick = async () => {
       const l = concept.mats[Number(b.dataset.pin)];
       try { await book.change((c) => { c.margins[priceKey(l.match.supplier, l.match.code)] = l.margin; }); toast(`Marge ${nl(l.margin)} % bewaard voor dit artikel`, 'ok'); draw(); } catch (e) { toast(e.message, 'err'); }
@@ -387,7 +499,10 @@ function conceptView(box, { ctx, book, drive, folders, data, concept, overlap, f
         ul.querySelectorAll('[data-hit]').forEach((h) => h.onclick = async () => {
           const x = hits[Number(h.dataset.hit)];
           const l = concept.mats[search];
+          ov.mats ??= {};
+          ov.mats[l.key] = { ...(ov.mats[l.key] ?? {}), match: x, net: x.net, margin: x.margin };
           Object.assign(l, { match: x, net: x.net, margin: x.margin });
+          saveSoon();
           // onthouden: deze omschrijving hoort voortaan bij dit artikel
           try { await book.change((c) => { c.aliases = { ...(c.aliases ?? {}), [l.key]: { supplier: x.supplier, code: x.code } }; }); } catch (e) { toast(e.message, 'err'); }
           search = null;
@@ -430,6 +545,9 @@ function conceptView(box, { ctx, book, drive, folders, data, concept, overlap, f
         total: t.total, hours: t.hours, travel: t.travel, material: t.material, files: [`${folder}/${names.bijlage}`, `${folder}/${names.uren}`], at: Date.now(), by: ctx.me?.()?.username ?? 'beheer',
       });
       invMemo = null;
+      // afgerond: het concept is niet meer nodig
+      clearTimeout(saveT);
+      try { await remove(); } catch { /* blijft staan; verdwijnt bij de volgende keer wissen */ }
       toast('Factuurbijlage afgerond', 'ok');
       box.innerHTML = `<section class="card"><p class="ok-text">✔ Bewaard op OneDrive in <b>${esc(folder)}</b>:</p>
         <ul><li>${r1?.webUrl ? `<a href="${esc(r1.webUrl)}" target="_blank" rel="noopener">${esc(names.bijlage)}</a>` : esc(names.bijlage)}</li>
@@ -472,17 +590,20 @@ export async function toInvoiceView(view, ctx, { loadRegs }) {
   const to = today();
   const from = `${shiftDate(`${to.slice(0, 7)}-15`, -30 * (TO_INVOICE_MONTHS - 1)).slice(0, 7)}-01`;
   view.innerHTML = '<p class="muted">Uren en facturen ophalen…</p>';
-  let rows;
+  let rows; let drafts = {};
   try {
-    const [invoices, regs] = await Promise.all([invoicesOf(ctx, { fresh: true }), loadRegs(from, to)]);
+    const [invoices, regs, dr] = await Promise.all([invoicesOf(ctx, { fresh: true }), loadRegs(from, to), draftsOf(ctx).catch(() => ({}))]);
     rows = toInvoice(ctx.master(), regs, invoices, from, to);
+    drafts = dr;
   } catch (e) { view.innerHTML = `<div class="card error">${esc(e.message)}</div>`; return; }
   const m = ctx.master();
   const d = (x) => fmtDate(x, { day: 'numeric', month: 'short' });
-  view.innerHTML = `<section class="card"><h2>Te factureren${info(`Projecten in regie met uren of materiaal na de laatste factuurbijlage. Er wordt gekeken vanaf ${dLong(from)}. Een project verdwijnt hier zodra de bijlage afgerond is.`)}</h2>
-    ${rows.length ? `<ul class="pl-list ti-list">${rows.map((r, i) => `<li><b>${esc(projectLabel(r.project, m))}</b>${isDone(r.project) ? ' <span class="pill">afgerond</span>' : ''}
-      <span class="muted small">${r.hours ? `${nl(r.hours)} u` : 'geen uren'}${r.mats ? ` · ${r.mats} materiaalregel${r.mats === 1 ? '' : 's'}` : ''} · sinds ${esc(d(r.since))}${r.lastTo ? ` · vorige bijlage tot ${esc(d(r.lastTo))}` : ' · nog nooit gefactureerd'}${r.open ? ` · <span class="warn-text">${r.open} dag(en) nog niet bevestigd</span>` : ''}</span>
-      <a class="btn secondary small" href="#beheer/bijlage" data-ti="${i}">Bijlage maken</a></li>`).join('')}</ul>`
+  // projecten met een concept bovenaan
+  rows.sort((a, b) => Number(!!drafts[b.project.id]) - Number(!!drafts[a.project.id]));
+  view.innerHTML = `<section class="card"><h2>Te factureren${info(`Projecten in regie met uren of materiaal na de laatste factuurbijlage. Er wordt gekeken vanaf ${dLong(from)}. Bijlage maken maakt meteen een concept, van de dag na de vorige bijlage tot vandaag. Het concept blijft bewaard (📝) tot je het afrondt; dan verdwijnt het project hier.`)}</h2>
+    ${rows.length ? `<ul class="pl-list ti-list">${rows.map((r, i) => { const dr2 = drafts[r.project.id]; return `<li><b>${esc(projectLabel(r.project, m))}</b>${isDone(r.project) ? ' <span class="pill">afgerond</span>' : ''}${dr2 ? ' <span class="pill">📝 concept</span>' : ''}
+      <span class="muted small">${r.hours ? `${nl(r.hours)} u` : 'geen uren'}${r.mats ? ` · ${r.mats} materiaalregel${r.mats === 1 ? '' : 's'}` : ''} · sinds ${esc(d(r.since))}${r.lastTo ? ` · vorige bijlage tot ${esc(d(r.lastTo))}` : ' · nog nooit gefactureerd'}${r.open ? ` · <span class="warn-text">${r.open} dag(en) nog niet bevestigd</span>` : ''}${dr2 ? ` · concept bewaard ${esc(d(new Date(dr2.updated).toISOString().slice(0, 10)))}` : ''}</span>
+      <a class="btn ${dr2 ? 'primary' : 'secondary'} small" href="#beheer/bijlage" data-ti="${i}">${dr2 ? 'Concept afwerken' : 'Bijlage maken'}</a></li>`; }).join('')}</ul>`
       : '<p class="ok-text">✔ Alles is gefactureerd.</p>'}</section>`;
   view.querySelectorAll('[data-ti]').forEach((a) => a.onclick = () => { const r = rows[Number(a.dataset.ti)]; presetInvoice(r.project.id, r.start); });
 }
