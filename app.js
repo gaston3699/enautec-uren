@@ -496,13 +496,13 @@ function setNav(active) {
     const c = admin.counts();
     // offertes en facturatie: enkel de hoofdbeheerder (een firmabeheerder ziet ze niet)
     const main = admin.role().main;
-    const items = [['beheer/planning', 'Agenda', '🗓️', 'agenda', 0], ['beheer/todo', 'Projecten', '📁', 'projecten', c.projecten],
+    const items = [['beheer/planning', 'Agenda', '🗓️', 'agenda', 0], ['beheer/tekort', 'Te kort', '🛒', 'tekort', 0], ['beheer/todo', 'Projecten', '📁', 'projecten', c.projecten],
       ...(main ? [['beheer/offertes', 'Offertes', '📝', 'offertes', 0], ['beheer/export', 'Facturatie', '🧾', 'facturatie', 0]] : []),
       ['beheer/instellingen', 'Instellingen', '⚙', 'instellingen', c.instellingen]];
     $nav.innerHTML = items.map(([href, label, icon, k, n]) => `<a href="#${href}" class="${k === grp ? 'active' : ''}"><span aria-hidden="true">${icon}</span>${label}${dot(n)}</a>`).join('');
     $nav.hidden = false;
   } else {
-    const items = [['dag', 'Agenda', '🗓️'], ['todo', 'Projecten', '📁'], ['meer', 'Instellingen', '⚙']];
+    const items = [['dag', 'Agenda', '🗓️'], ['tekort', 'Te kort', '🛒'], ['todo', 'Projecten', '📁'], ['meer', 'Instellingen', '⚙']];
     $nav.innerHTML = items.map(([k, label, icon]) => `<a href="#${k}" class="${k === active ? 'active' : ''}"><span aria-hidden="true">${icon}</span>${label}</a>`).join('');
     $nav.hidden = !dev || (!store.drive && !TEST);
   }
@@ -578,6 +578,12 @@ function route() {
     // eigen container: zijn knoppen verdwijnen mee als je naar een ander tabblad gaat
     $main.innerHTML = '<div class="pp-root"></div>';
     return renderProjects($main.firstElementChild, { ctx });
+  }
+  if (view === 'tekort') {
+    // Te kort: aanvullen bestelwagen en stock (te bestellen, besteld)
+    setNav('tekort');
+    $main.innerHTML = '<div class="pp-root"></div>';
+    return renderProjects($main.firstElementChild, { ctx, view: 'tekort' });
   }
   if (view === 'overzicht') return location.replace(`#agenda/${['maand', 'jaar'].includes(rest[0]) ? rest[0] : 'week'}/${isDate(rest[1]) ? rest[1] : /^\d{4}-\d{2}$/.test(rest[1] ?? '') ? `${rest[1]}-01` : /^\d{4}$/.test(rest[1] ?? '') ? `${rest[1]}-01-01` : today()}`);
   if (view === 'meer') return viewMore(rest[0] ?? '');

@@ -85,7 +85,7 @@ export function ownsCustomer(m, role, c) {
 }
 
 /** Tabbladen van het beheer voor een firmabeheerder; al de rest is enkel voor de hoofdbeheerder */
-const FIRM_TABS = new Set(['overzicht', 'planning', 'todo', 'nieuw', 'customers', 'projects', 'employees', 'instellingen']);
+const FIRM_TABS = new Set(['overzicht', 'planning', 'tekort', 'todo', 'nieuw', 'customers', 'projects', 'employees', 'instellingen']);
 export const canOpenTab = (role, tab) => role.main || FIRM_TABS.has(tab);
 
 // ---------- Werknemers beheren ----------

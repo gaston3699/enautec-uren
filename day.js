@@ -12,7 +12,7 @@ import { needOf, needHtml, hue, LEAVE, routeUrl, addProjectNeed, updateNeedLine,
 import { parseNeedLine, needKey } from './needs.js';
 import { todoSectionHtml, wireProjectPanel, deleteUsed } from './projecten.js';
 import { uploadPhotos, loadPhotos, showPhoto } from './todo.js';
-import { vanSectionHtml, wireVans, removeVanItem } from './van.js';
+import { wireVans, removeVanItem } from './van.js';
 
 const TRAVEL = new Set(['verplaatsing', 'woon-werk']);
 const WORKLIKE = new Set(['werk', 'atelier', 'leverancier']);
@@ -647,7 +647,8 @@ function renderFuture(el, { ctx, username, date }) {
   const ck = needChecks(el, ctx, username, date, () => { draw(); ck.load(); });
   const draw = () => {
     const cards = needCardsHtml(ctx, master, username, date);
-    el.innerHTML = vanSectionHtml(ctx, username) + (cards || `<section class="card"><p class="muted">Nog niets ingepland op deze dag.</p><a class="btn secondary" href="#agenda/week/${date}">Naar de week</a></section>`);
+    // Aanvullen bestelwagen staat nu bij Te kort (knop onderaan)
+    el.innerHTML = (cards ||`<section class="card"><p class="muted">Nog niets ingepland op deze dag.</p><a class="btn secondary" href="#agenda/week/${date}">Naar de week</a></section>`);
     ck.show();
     wireVans(el, ctx, username, () => { draw(); ck.load(); });
     wireProjectPanel(el, ctx, { redraw: () => { draw(); ck.load(); } });
@@ -1069,7 +1070,7 @@ export function renderDay(el, { ctx, username, date, raw, asAdmin = false, rawEr
       ${declinedAnswer(raw) && !cur.edited && !readonly ? `<div class="notice">Je antwoordde <b>Nee</b> op "Aan het werk?" (${localTime(declinedAnswer(raw).ts)}). Vandaag wordt niets automatisch geregistreerd. Toch gewerkt? Voeg je blokken hieronder toe of <a href="#vraag/${declinedAnswer(raw).id}">wijzig je antwoord</a>.</div>` : ''}
       ${asAdmin && cur.status === 'bevestigd' ? changesHtml(cur, master) : ''}
       ${asAdmin && cur.status !== 'bevestigd' ? `<div class="notice">Nog niet bevestigd door ${esc(alive(master.employees).find((e) => e.username === username)?.name ?? username)}: dit is het voorstel. Wat je hier aanpast, ziet de werknemer ook.</div>` : ''}
-      ${!asAdmin && (!readonly || date >= today()) ? vanSectionHtml(ctx, username) : ''}${!asAdmin && !readonly ? neededHtml() : ''}
+      ${!asAdmin && !readonly ? neededHtml() : ''}
       <section class="card mat-card">
         <div class="row spread uren-head"><h2>${merged ? 'Uren' : 'Tijdsblokken'}</h2><span class="row">${pill}${readonly ? '<button class="secondary small" data-act="edit">✎ Uren aanpassen</button>' : ''}</span>${hol ? `<span class="pill red">${esc(hol)}</span>` : ''}</div>
         ${!showCounters && segs.length ? `<p class="day-total">Totaal <b>${fmtHours(tot.work)}</b>${tot.pauze ? ` <span class="muted small">· pauze ${fmtHours(tot.pauze)}</span>` : ''}</p>` : ''}

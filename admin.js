@@ -228,6 +228,7 @@ export class Admin {
   groupOf(tab) {
     if (['overzicht', 'planning'].includes(tab)) return 'agenda';
     if (tab === 'todo' || tab === 'nieuw') return 'projecten';
+    if (tab === 'tekort') return 'tekort';
     if (['export', 'prijzen', 'bijlage', 'nacalculatie', 'tefactureren'].includes(tab)) return 'facturatie';
     if (tab === 'offertes') return 'offertes';
     return 'instellingen';
@@ -302,18 +303,20 @@ export class Admin {
       nacalculatie: (v) => postCalcView(v, this.ctx, { loadRegs: (from, to) => this.loadRegs(from, to) }),
       // Projecten: zelfde scherm als de werknemer, met bovenaan de afgevinkte puntjes om te bevestigen
       todo: (v) => { this.ctx.store.sync([PATHS.todos]).catch(() => {}).then(() => this.projectsView(v)); },
+      // Te kort: aanvullen bestelwagen en stock
+      tekort: (v) => { this.ctx.store.sync([PATHS.todos]).catch(() => {}).then(() => this.projectsView(v, 'tekort')); },
     }[tab];
     Promise.resolve().then(() => (fn ? fn.call(this, view) : this.entity(view, tab)))
       .catch((e) => { view.innerHTML = `<div class="card error">${esc(e.message)}</div>`; });
   }
 
   /** Projecten (beheer): zelfde scherm als de werknemer; wat te bevestigen is staat rood bovenaan */
-  projectsView(view) {
+  projectsView(view, kind = 'projecten') {
     view.innerHTML = '<div class="pp-root"></div>';
     const role = this.role();
     const m = this.ctx.master();
     renderProjects(view.firstElementChild, {
-      ctx: this.ctx, admin: true, main: role.main,
+      ctx: this.ctx, admin: true, main: role.main, view: kind,
       ...(role.all ? {} : { owns: (p) => ownsProject(this.ctx.master(), role, p), ownsCustomer: (c) => ownsCustomer(m, role, c) }),
     });
   }

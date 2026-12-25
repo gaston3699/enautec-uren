@@ -502,19 +502,23 @@ function attachSuggest(input, { search, onPick, min = 2 }) {
   const close = () => { box?.remove(); box = null; items = []; note = ''; active = -1; };
   // zichtbaar deel van het scherm: op een gsm valt het toetsenbord eraf
   const view = () => { const v = globalThis.visualViewport; return v ? { top: v.offsetTop, bottom: v.offsetTop + v.height } : { top: 0, bottom: innerHeight }; };
+  // De lijst staat altijd net ónder het tekstvak (nooit erboven of ervoor) en schuift mee met de pagina:
+  // ze hangt in de pagina zelf (position: absolute), niet vast op het scherm.
   const place = () => {
     if (!box) return;
     if (!input.isConnected) { close(); return; } // scherm opnieuw getekend of verlaten
     const r = input.getBoundingClientRect();
     // bij een materiaalregel: zo breed als de hele regel (naam, aantal en eenheid)
     const a = (input.closest('.mat') ?? input).getBoundingClientRect();
-    const w = Math.min(innerWidth - 16, Math.max(a.width, 260));
+    const w = Math.min(document.documentElement.clientWidth - 16, Math.max(a.width, 260));
     const vp = view();
     const below = vp.bottom - r.bottom - 12;
-    const above = r.top - vp.top - 12;
-    const up = below < 150 && above > below;
-    Object.assign(box.style, { left: `${Math.max(8, Math.min(a.left, innerWidth - w - 8))}px`, width: `${w}px`, maxHeight: `${Math.max(120, Math.min(320, up ? above : below))}px` });
-    if (up) { box.style.top = ''; box.style.bottom = `${innerHeight - r.top + 4}px`; } else { box.style.bottom = ''; box.style.top = `${r.bottom + 4}px`; }
+    Object.assign(box.style, {
+      top: `${r.bottom + scrollY + 4}px`,
+      left: `${Math.max(8, Math.min(a.left, document.documentElement.clientWidth - w - 8)) + scrollX}px`,
+      width: `${w}px`,
+      maxHeight: `${Math.max(160, Math.min(320, below))}px`,
+    });
   };
   // te weinig plaats onder het vak (toetsenbord open): het vak naar boven schuiven, net onder de balk bovenaan
   const makeRoom = () => {

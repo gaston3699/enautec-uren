@@ -2,7 +2,7 @@
 // Een project openklappen toont alles samen: materiaal nodig, ToDo's en (ingeklapt) materiaal gebruikt.
 // Dezelfde stukken staan ook op de projectkaart van Dag (zie day.js → needCardsHtml).
 import { PATHS, EMPTY_MASTER } from './store.js';
-import { esc, uid, alive, projectLabel, toast, initials, fold, wireSwipe } from './ui.js';
+import { esc, uid, alive, projectLabel, toast, initials, fold, wireSwipe, suggestOn, queryWords, hasWords, plain, byName } from './ui.js';
 import { fmtDate, localDate, today } from './time.js';
 import { shiftMonth } from './periods.js';
 import { newProjectDialog, needsConfirm, editProjectDialog, isDone, isStanding, STANDING_NAME } from './projects.js';
@@ -12,6 +12,7 @@ import { todoItems, waitsForConfirm, selfConfirmed, change as changeTodos, title
 import { projectNeedLines, setProjectNeed, addProjectNeed, needLine, needKey } from './calendar.js';
 import { parseNeedLine } from './needs.js';
 import { firmsOf, firmOfProject, firmTag } from './firms.js';
+import { vanSectionHtml, wireVans, removeVanItem } from './van.js';
 
 let tab = 'actueel';      // offerte | actueel | afgerond | stock
 let query = '';
@@ -54,6 +55,26 @@ export function todoSectionHtml(ctx, pid, { key = pid, open = true } = {}) {
     </li>`).join('')}</ul>` : ''}
     <form class="todo-add pp-todo-add" data-pid="${esc(pid)}"><span class="round-check ghost" aria-hidden="true"></span><input name="t" maxlength="2000" placeholder="Nieuw puntje" autocomplete="off" aria-label="Puntje toevoegen"></form>`;
   return fold(`pp-todo-${key}`, '✅ ToDo\'s', body, { open, extra: n ? String(n) : '', cls: 'pp-sec' });
+}
+
+/**
+ * Voorstellen voor gebruikt materiaal: eerst de eigen Artikels, dan de prijslijsten (zonder prijzen, via de server).
+ * → { items: [{ label, sub, data: { description, unit, articleId | code, supplier, catalogDesc } }], note }
+ */
+export async function materialSuggest(ctx, q) {
+  const words = queryWords(q);
+  if (!words.length) return [];
+  const articles = alive(ctx.master().articles).filter((a) => a.active !== false).sort(byName);
+  const ownAll = articles.filter((a) => hasWords(`${a.code ?? ''} ${a.name}`, words));
+  const own = ownAll.slice(0, 6).map((a) => ({ label: a.name, sub: [a.code, a.unit].filter(Boolean).join(' · '), data: { description: a.name, unit: a.unit ?? '', articleId: a.id } }));
+  const online = navigator.onLine !== false;
+  const cat = online ? (await ctx.catalogSearch?.(q).catch(() => [])) ?? [] : [];
+  const seen = new Set(own.map((x) => plain(x.label)));
+  const all = [...own, ...cat.filter((x) => !seen.has(plain(x.desc))).map((x) => ({ label: x.desc || x.code, sub: [x.supplierName, x.code, x.unit].filter(Boolean).join(' · '),
+    data: { description: x.desc || x.code, unit: x.unit ?? '', code: x.code, supplier: x.supplier, catalogDesc: x.desc || x.code } }))];
+  const more = ownAll.length > 6 || cat.length >= 20 || all.length > 20;
+  const note = !online ? 'Offline: enkel je eigen artikels. Typ gerust verder, koppelen kan later.' : more ? 'Er is meer gevonden: typ een extra woord om te verfijnen.' : '';
+  return { items: all.slice(0, 20), note };
 }
 
 /** 📦 Materiaal gebruikt: alles wat ooit op dit project gebruikt werd (door iedereen), standaard dicht */
@@ -328,10 +349,15 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       const files = [...(f.querySelector('input[type=file]')?.files ?? [])];
       let photos = [];
       if (files.length) { toast('Foto\'s opslaan…'); try { photos = await uploadPhotos(ctx, files, me, 'mat', pid); } catch (err) { toast(err.message, 'err'); } }
+      // gekozen uit de voorstellen: juiste naam, eenheid en artikelcode (de prijs klopt dan bij de facturatie)
+      const pk = f._pick && plain(line.description) === plain(f._pick.description) ? f._pick : null;
+      f._pick = null;
+      const link = pk ? { description: pk.description, unit: line.unit || pk.unit || '', articleId: pk.articleId ?? null, code: pk.code ?? null, supplier: pk.supplier ?? null, catalogDesc: pk.catalogDesc ?? null }
+        : { description: line.description, unit: line.unit ?? '', articleId: null };
       const d = today(); const mo = d.slice(0, 7);
       ctx.store.change(PATHS.reg(mo, me), { username: me, month: mo, days: {} }, (reg) => {
         const day = reg.days[d] ?? { segments: [], material: [] };
-        day.material = [...(day.material ?? []), { id: uid(), description: line.description, qty: line.qty ?? 1, unit: line.unit ?? '', projectId: pid, articleId: null, ...(photos.length ? { photos } : {}) }];
+        day.material = [...(day.material ?? []), { id: uid(), qty: line.qty ?? 1, ...link, projectId: pid, ...(photos.length ? { photos } : {}) }];
         reg.days[d] = { ...day, updated: Date.now() };
       });
       toast('Toegevoegd aan je materiaal van vandaag', 'ok');
@@ -526,6 +552,18 @@ export function wireProjectPanel(el, ctx, { redraw }) {
   const onToggle = (e) => { if (e.target.matches?.('details.pp-used') && e.target.open) loadUsed(e.target); };
   el._pp = [['submit', onSubmit], ['click', onClick], ['change', onChange], ['toggle', onToggle]];
   for (const [t, f] of el._pp) el.addEventListener(t, f, true);
+  // gebruikt materiaal: voorstellen tijdens het typen (eigen artikels en prijslijsten), zoals op Dag
+  suggestOn(el, 'form.pp-used-add input[name=t]', (input) => ({
+    search: (q) => materialSuggest(ctx, parseNeedLine(q).description),
+    onPick: ({ data }) => {
+      const f = input.closest('form');
+      const typed = parseNeedLine(input.value);
+      f._pick = data;
+      // het getypte aantal (en de eenheid) blijft staan, bv. "10 m" + gekozen kabel
+      input.value = `${typed.qty != null ? `${String(typed.qty).replace('.', ',')} ${typed.unit ? `${typed.unit} ` : ''}` : ''}${data.description}`;
+      input.focus();
+    },
+  }));
   // al open (bv. na hertekenen): meteen laden
   el.querySelectorAll('details.pp-used[open]').forEach(loadUsed);
   loadPhotos(ctx, el);
@@ -564,7 +602,14 @@ async function loadBilled(ctx, el) {
 
 // ---------- Het tabblad Projecten ----------
 
-export function renderProjects(el, { ctx, admin = false, owns = null, main = true, ownsCustomer: ownsCust = null }) {
+/**
+ * view 'projecten': Actueel, Offerte, Afgerond. view 'tekort' (eigen knop onderaan):
+ * bovenaan Aanvullen bestelwagen, daaronder de stock (te bestellen en besteld).
+ */
+export function renderProjects(el, { ctx, admin = false, owns = null, main = true, ownsCustomer: ownsCust = null, view = 'projecten' }) {
+  const short = view === 'tekort';
+  if (short) tab = 'stock';
+  else if (tab === 'stock') tab = 'actueel';
   adminMode = admin;
   ownsFn = admin ? owns : null;
   mainMode = !admin || main;
@@ -646,14 +691,15 @@ export function renderProjects(el, { ctx, admin = false, owns = null, main = tru
 
   // beheer: nieuwe klanten (en projecten) van werknemers bevestigen of samenvoegen, bovenaan Actueel
   const newCust = adminMode && tab === 'actueel' ? alive(m.customers).filter((c) => c.pending && (!ownsFn || ownsCust?.(c))).length : 0;
-  el.innerHTML = `<nav class="subtabs pp-tabs" aria-label="Soort">${[['actueel', '🏗️ Actueel'], ['offerte', '📄 Offerte'], ['afgerond', '✓ Afgerond'], ['stock', '🛒 Stock']].map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
+  el.innerHTML = short ? `${vanSectionHtml(ctx, meOf(ctx))}${body}` : `<nav class="subtabs pp-tabs" aria-label="Soort">${[['actueel', '🏗️ Actueel'], ['offerte', '📄 Offerte'], ['afgerond', '✓ Afgerond']].map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
     ${newCust ? `<a class="pp-newcust" href="#beheer/nieuw"><span class="todo-pname">Nieuwe klanten te bevestigen</span><i class="nav-badge inline">${newCust}</i><span class="chev" aria-hidden="true">›</span></a>` : ''}
-    <div class="pp-search">${tab === 'stock' ? '<span class="pp-search-fill"></span>' : `<input type="search" id="ppSearch" class="todo-search" placeholder="🔍 Zoek ${tab === 'offerte' ? 'een offerte' : tab === 'afgerond' ? 'een afgerond project' : 'een project'}…" value="${esc(query)}" autocomplete="off" aria-label="Zoeken">`}
-      <button type="button" class="fab-add" id="ppNew" aria-label="${tab === 'offerte' ? 'Nieuwe offerte' : tab === 'stock' ? 'Bij te bestellen toevoegen' : 'Nieuw project'}">+</button></div>
-    ${showFirms && tab !== 'stock' ? `<div class="firm-chips" role="group" aria-label="Firma">${[{ id: '', name: 'Alle' }, ...firms].map((f) => `<button type="button" class="firm-chip ${f.id === firmFilter ? 'on' : ''}" data-firm-filter="${esc(f.id)}">${f.id ? firmTag(f) : ''}${esc(f.name)}</button>`).join('')}</div>` : ''}
+    <div class="pp-search"><input type="search" id="ppSearch" class="todo-search" placeholder="🔍 Zoek ${tab === 'offerte' ? 'een offerte' : tab === 'afgerond' ? 'een afgerond project' : 'een project'}…" value="${esc(query)}" autocomplete="off" aria-label="Zoeken">
+      <button type="button" class="fab-add" id="ppNew" aria-label="${tab === 'offerte' ? 'Nieuwe offerte' : 'Nieuw project'}">+</button></div>
+    ${showFirms ? `<div class="firm-chips" role="group" aria-label="Firma">${[{ id: '', name: 'Alle' }, ...firms].map((f) => `<button type="button" class="firm-chip ${f.id === firmFilter ? 'on' : ''}" data-firm-filter="${esc(f.id)}">${f.id ? firmTag(f) : ''}${esc(f.name)}</button>`).join('')}</div>` : ''}
     ${body}`;
 
-  const redraw = () => renderProjects(el, { ctx, admin, owns, main, ownsCustomer: ownsCust });
+  const redraw = () => renderProjects(el, { ctx, admin, owns, main, ownsCustomer: ownsCust, view });
+  if (short) wireVans(el, ctx, meOf(ctx), redraw);
   // zoeken: zonder zoekterm enkel de relevante projecten, met zoekterm alles wat past
   const filter = () => {
     const q = query.trim().toLowerCase();
@@ -684,8 +730,8 @@ export function renderProjects(el, { ctx, admin = false, owns = null, main = tru
   const search = el.querySelector('#ppSearch');
   if (search) search.oninput = () => { query = search.value; filter(); };
 
-  el.querySelector('#ppNew').onclick = async () => {
-    if (tab === 'stock') { el.querySelector('#stockAdd')?.focus(); return; }
+  const newBtn = el.querySelector('#ppNew');
+  if (newBtn) newBtn.onclick = async () => {
     const p = await newProjectDialog(ctx, { offer: tab === 'offerte' });
     if (!p) return;
     openPid = p.id; query = '';
@@ -705,6 +751,7 @@ export function renderProjects(el, { ctx, admin = false, owns = null, main = tru
   wireProjectPanel(el, ctx, { redraw });
   // materiaal nodig: opzij vegen = weg uit de lijst van het project
   wireSwipe(el, (box) => {
+    if (box.dataset.vanItem) return removeVanItem(ctx, box.dataset.vanItem, meOf(ctx), redraw);
     if (box.dataset.delProject) return deleteProject(ctx, box.dataset.delProject, redraw);
     if (box.dataset.usedId) return deleteUsed(ctx, box, redraw);
     const pid = box.closest('[data-project]')?.dataset.project;
