@@ -70,7 +70,7 @@ export async function materialSuggest(ctx, q) {
   const online = navigator.onLine !== false;
   const cat = online ? (await ctx.catalogSearch?.(q).catch(() => [])) ?? [] : [];
   const seen = new Set(own.map((x) => plain(x.label)));
-  const all = [...own, ...cat.filter((x) => !seen.has(plain(x.desc))).map((x) => ({ label: x.desc || x.code, sub: [x.supplierName, x.code, x.unit].filter(Boolean).join(' · '),
+  const all = [...own, ...cat.filter((x) => !seen.has(plain(x.desc))).map((x) => ({ label: x.desc || x.code, sub: [x.brand, x.ref, x.supplierName, x.code, x.unit].filter(Boolean).join(' · '),
     data: { description: x.desc || x.code, unit: x.unit ?? '', code: x.code, supplier: x.supplier, catalogDesc: x.desc || x.code } }))];
   const more = ownAll.length > 6 || cat.length >= 20 || all.length > 20;
   const note = !online ? 'Offline: enkel je eigen artikels. Typ gerust verder, koppelen kan later.' : more ? 'Er is meer gevonden: typ een extra woord om te verfijnen.' : '';

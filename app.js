@@ -303,7 +303,8 @@ const ctx = {
       const words = queryWords(q);
       const out = [];
       for (const [supplier, l] of Object.entries(testCatalog())) {
-        for (const x of l.items) if (hasWords(`${x[0]} ${x[1]}`, words)) out.push({ supplier, supplierName: l.name, code: x[0], desc: x[1], unit: x[2] });
+        // [code, omschrijving, eenheid, merk, productref]: zoeken op alles, zoals de server
+        for (const x of l.items) if (hasWords(`${x[0]} ${x[1]} ${x[3] ?? ''} ${x[4] ?? ''}`, words)) out.push({ supplier, supplierName: l.name, code: x[0], desc: x[1], unit: x[2], brand: x[3] || '', ref: x[4] || '' });
       }
       return out.slice(0, 20);
     }

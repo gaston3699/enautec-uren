@@ -17,16 +17,36 @@ export const round2 = (n) => Math.round(n * 100) / 100;
 /** Verkoopprijs = netto + marge (%) */
 export const salePrice = (net, margin) => round2(Number(net) * (1 + (Number(margin) || 0) / 100));
 export const priceKey = (supplier, code) => `${supplier}|${code}`;
-/** Marge van een artikel: eigen marge, anders de standaardmarge */
-export const marginOf = (cfg, supplier, code) => cfg.margins?.[priceKey(supplier, code)] ?? cfg.margin ?? 0;
+/** Marge van een leverancier (⚙︎ bij de leverancier); null = de standaardmarge */
+export const supplierMargin = (cfg, supplier) => {
+  const v = cfg?.suppliers?.[supplier]?.margin;
+  return v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v);
+};
+/** Marge van een artikel: eigen marge, anders die van de leverancier, anders de standaardmarge */
+export const marginOf = (cfg, supplier, code) => cfg.margins?.[priceKey(supplier, code)] ?? supplierMargin(cfg, supplier) ?? cfg.margin ?? 0;
 
 /**
- * Prijs van een artikel uit een prijslijst. Een artikel is [code, omschrijving, eenheid, aankoop, verkoop]:
+ * Een artikel uit een prijslijst: [code, omschrijving, eenheid, aankoop, verkoop, merk, productref].
+ * Verkoop, merk en productref mogen ontbreken; lege velden achteraan vallen weg.
+ */
+export function makeItem(code, desc, unit, net, sale = null, brand = '', ref = '') {
+  const x = [code, desc, unit, net, sale ?? null, brand || '', ref || ''];
+  while (x.length > 4 && (x[x.length - 1] == null || x[x.length - 1] === '')) x.pop();
+  return x;
+}
+/** Zelfde artikel met een andere aankoopprijs (de rest, ook merk en productref, blijft) */
+const withNet = (x, net) => makeItem(x[0], x[1], x[2], net, x[4], x[5], x[6]);
+/** Tekst waarin gezocht wordt: code, omschrijving, merk en productref */
+export const itemText = (x) => `${x[0]} ${x[1]} ${x[5] ?? ''} ${x[6] ?? ''}`;
+
+/**
+ * Prijs van een artikel uit een prijslijst:
  * - aankoopprijs (netto) bekend, geen verkoopprijs (bv. Cebeo): verkoop = aankoop + marge;
  * - enkel een verkoop- of brutoprijs (bv. Loxone): aankoop = verkoop − korting van die leverancier,
  *   en de verkoopprijs blijft de lijstprijs (de marge is dan wat de korting oplevert);
  * - beide bekend: de verkoopprijs uit de lijst.
- * Een eigen marge op het artikel gaat altijd voor.
+ * Een eigen marge op het artikel gaat altijd voor, daarna een marge op de leverancier (die geldt dan ook
+ * bij een lijst met verkoopprijzen: verkoop = aankoop + die marge).
  * → { net, list, margin, sale }
  */
 export function priceOf(cfg, supplier, x) {
@@ -34,7 +54,7 @@ export function priceOf(cfg, supplier, x) {
   const disc = Number(cfg?.suppliers?.[supplier]?.discount) || 0;
   let net = x?.[3] ?? null;
   if (net == null && list != null) net = Math.round(list * (1 - disc / 100) * 10000) / 10000;
-  const own = cfg?.margins?.[priceKey(supplier, x?.[0])];
+  const own = cfg?.margins?.[priceKey(supplier, x?.[0])] ?? supplierMargin(cfg, supplier);
   const margin = own ?? (list != null && net > 0 ? Math.round((list / net - 1) * 1000000) / 10000 : cfg?.margin ?? 0);
   return { net, list, margin, sale: net == null ? null : own == null && list != null ? round2(list) : salePrice(net, margin) };
 }
@@ -75,20 +95,23 @@ export function guessColumns(header) {
   const h = header.map((x) => String(x ?? '').toLowerCase().trim());
   const find = (re, not = null, skip = []) => h.findIndex((x, i) => x && !skip.includes(i) && re.test(x) && !(not && not.test(x)));
   const per = find(/^(prijs ?)?per\b|prijseenheid|per aantal|price ?unit|prijsbasis/);
-  const code = find(/art(ikel)?\.? ?(nr|nummer|code)|^code|referentie|^ref|sku|leveranciers? ?code|cebeo/, /ean|barcode|gtin/);
+  const code = find(/art(ikel)?\.? ?(nr|nummer|code)|^code|referentie|^ref|sku|leveranciers? ?code|cebeo/, /ean|barcode|gtin|product ?ref|fabr|brand|merk|producent|manufact/);
   const desc = find(/omschrijving|beschrijving|description|^naam|benaming|designation|libell|bezeichnung|artikeltext|produktname|product ?name/, null, [code]);
+  // merk (bv. Cebeo "Brand NL") en de referentie van de producent (bv. "GV2ME10"): enkel om op te zoeken
+  const brand = find(/^brand|merk|producent|fabrikant|manufacturer|marque|hersteller/, /ref|nr|nummer|code|\bfr\b/, [code, desc]);
+  const ref = find(/product ?ref|productreferentie|fabrikant ?ref|ref(erentie)? ?(fabrikant|producent)|manufacturer ?(ref|part)|typeref|^type ?(nr|nummer)?$|bestelnummer fabr/, null, [code, desc, brand]);
   let net = find(/netto|net ?price|uw prijs|klantprijs|nettoprijs|aankoop/, null, [per]);
   // een bruto- of verkoopprijs enkel als er geen nettoprijs is (bv. Loxone); staan ze er allebei (Cebeo),
   // dan telt de nettoprijs + marge. Wie toch de verkoopprijs uit de lijst wil, kiest die kolom zelf.
   const sale = net < 0 ? find(/bruto|brut|list ?price|lijstprijs|adviesprijs|verkoopprijs|consumentenprijs|retail|vkp|\buvp\b/, /netto|aankoop/, [per]) : -1;
   if (net < 0 && sale < 0) net = find(/prijs|price|bedrag|preis/, null, [per]);
   const unit = find(/^eenheid|^unit|^ehd|verkoopeenheid|unité|^eh$|^einheit|^me$/, null, [per, net, sale]);
-  return { code, desc, net, sale, unit, per };
+  return { code, desc, net, sale, unit, per, brand, ref };
 }
 
 /**
- * Rijen → prijslijst [[code, omschrijving, eenheid, aankoop, verkoop], …] (de prijs per 100 wordt per stuk).
- * Aankoop of verkoop mag ontbreken (null), niet allebei.
+ * Rijen → prijslijst [[code, omschrijving, eenheid, aankoop, verkoop, merk, productref], …] (de prijs per 100 wordt per stuk).
+ * Aankoop of verkoop mag ontbreken (null), niet allebei. Merk en productref mogen ontbreken.
  */
 export function buildItems(rows, map, start) {
   const out = new Map();
@@ -104,9 +127,8 @@ export function buildItems(rows, map, start) {
     if (!code || (net === null && sale === null)) { if (r.some((c) => String(c ?? '').trim())) skipped++; continue; }
     const per = map.per >= 0 ? parseAmount(r[map.per]) : null;
     if (per && per > 1) { if (net != null) net /= per; if (sale != null) sale /= per; }
-    const item = [code, String(r[map.desc] ?? '').trim(), map.unit >= 0 ? String(r[map.unit] ?? '').trim() : '', r4(net)];
-    if (sale != null) item.push(r4(sale));
-    out.set(code, item);
+    const txt = (i) => (i >= 0 ? String(r[i] ?? '').trim() : '');
+    out.set(code, makeItem(code, txt(map.desc ?? -1), txt(map.unit ?? -1), r4(net), r4(sale), txt(map.brand ?? -1), txt(map.ref ?? -1)));
   }
   return { items: [...out.values()], skipped };
 }
@@ -159,19 +181,21 @@ export function applyEdits(items = [], supplier, edits = {}) {
  */
 export function applyNetPrices(items = [], prices = []) {
   const by = new Map(prices.filter((p) => p?.net != null && p.net >= 0).map((p) => [String(p.code), p.net]));
-  return items.map((x) => (by.has(String(x[0])) ? [x[0], x[1], x[2], by.get(String(x[0])), ...(x[4] != null ? [x[4]] : [])] : x));
+  return items.map((x) => (by.has(String(x[0])) ? withNet(x, by.get(String(x[0]))) : x));
 }
+
+const hitOf = (supplier, x, cfg) => ({ supplier, code: x[0], desc: x[1], unit: x[2], brand: x[5] || '', ref: x[6] || '', ...priceOf(cfg ?? {}, supplier, x) });
 
 /** Alle artikels van één leverancier (gefilterd op woorden), met prijzen; voor "Alles tonen" */
 export function listItems(lists, supplier, q = '', cfg = null) {
   const words = queryWords(q);
   return (lists[supplier]?.items ?? [])
-    .filter((x) => !words.length || hasWords(`${x[0]} ${x[1]}`, words))
-    .map((x) => ({ supplier, code: x[0], desc: x[1], unit: x[2], ...priceOf(cfg ?? {}, supplier, x) }));
+    .filter((x) => !words.length || hasWords(itemText(x), words))
+    .map((x) => hitOf(supplier, x, cfg));
 }
 
 /**
- * Zoeken in de prijslijsten (code of woorden uit de omschrijving), hoogstens `limit` resultaten.
+ * Zoeken in de prijslijsten (code, woorden uit de omschrijving, merk of productref), hoogstens `limit` resultaten.
  * Met cfg: aankoopprijs, marge en verkoopprijs volgens priceOf.
  */
 export function searchItems(lists, q, limit = 50, cfg = null) {
@@ -180,8 +204,8 @@ export function searchItems(lists, q, limit = 50, cfg = null) {
   const out = [];
   for (const [supplier, list] of Object.entries(lists)) {
     for (const x of list?.items ?? []) {
-      if (hasWords(`${x[0]} ${x[1]}`, words)) {
-        out.push({ supplier, code: x[0], desc: x[1], unit: x[2], ...priceOf(cfg ?? {}, supplier, x) });
+      if (hasWords(itemText(x), words)) {
+        out.push(hitOf(supplier, x, cfg));
         if (out.length >= limit) return out;
       }
     }
@@ -355,7 +379,8 @@ export const suppliersOf = (cfg) => [...SUPPLIERS, ...Object.entries(cfg.supplie
 export async function syncCatalog(ctx, book, id) {
   if (!ctx.catalogPut) return;
   const list = await book.list(id);
-  const items = (list?.items ?? []).map((x) => [x[0], x[1], x[2]]);
+  // [code, omschrijving, eenheid, merk, productref]: zonder prijzen
+  const items = (list?.items ?? []).map((x) => (x[5] || x[6] ? [x[0], x[1], x[2], x[5] || '', x[6] || ''] : [x[0], x[1], x[2]]));
   const name = book.cfg.suppliers?.[id]?.name || list?.name || id;
   if (!items.length) { await ctx.catalogDelete(id); return; }
   for (let i = 0; i < items.length; i += 2000) {
@@ -412,6 +437,8 @@ export async function pricesView(view, ctx) {
       <label><span>Naam</span><input name="name" value="${esc(s.name)}" autocomplete="off" required></label>
       <label><span>Korting op de verkoopprijs (%)${info('Voor een lijst met verkoop- of brutoprijzen (bv. Loxone): je vaste korting. De app rekent daarmee je aankoopprijs uit voor de nacalculatie. De verkoopprijs blijft de prijs uit de lijst.')}</span>
         <input name="discount" inputmode="decimal" value="${nl(cfgS.discount)}" placeholder="0" autocomplete="off"></label>
+      <label><span>Marge (%)${info('Marge op de aankoopprijs voor alle artikels van deze leverancier. Leeg = de standaardmarge. Een eigen marge op één artikel gaat voor.')}</span>
+        <input name="margin" inputmode="decimal" value="${nl(supplierMargin(book.cfg, s.id))}" placeholder="${nl(book.cfg.margin ?? 0)}" autocomplete="off"></label>
       <div class="row" style="grid-column:1/-1"><button class="primary small">Bewaren</button><button type="button" class="secondary small" data-act="sup-close">Sluiten</button>
         ${fixed ? '' : '<button type="button" class="link danger small" data-act="sup-del">Leverancier wissen</button>'}</div></form>`;
   };
@@ -420,25 +447,30 @@ export async function pricesView(view, ctx) {
     const cfg = book.cfg;
     const known = suppliersOf(cfg);
     const own = book.lists[OWN.id]?.items.length ?? 0;
-    view.innerHTML = `<section class="card" id="plCard"><h2>Prijslijsten${info('Download je prijzen bij de groothandel of fabrikant als Excel of CSV en lees ze hier in. Enkel de artikels in het bestand worden bijgewerkt of toegevoegd; de andere blijven staan. Je ziet eerst wat er verandert. Werknemers zien de artikels (zonder prijzen) bij gebruikt materiaal.')}</h2>
+    // marge per leverancier: altijd aan te passen, ook als de prijslijst al ingelezen is
+    const supMargin = (id) => `<label class="pl-supmargin tar-in" title="Marge op de aankoopprijs voor alle artikels van deze leverancier. Leeg = de standaardmarge.">
+      <small class="muted">Marge</small><input data-supmargin="${esc(id)}" inputmode="decimal" value="${nl(supplierMargin(cfg, id))}" placeholder="${nl(cfg.margin ?? 0)}" autocomplete="off" aria-label="Marge ${esc(supName(id))} in procent"><small class="muted">%</small></label>`;
+    view.innerHTML = `<section class="card" id="plCard"><h2>Prijslijsten${info('Download je prijzen bij de groothandel of fabrikant als Excel of CSV en lees ze hier in. Enkel de artikels in het bestand worden bijgewerkt of toegevoegd; de andere blijven staan (of kies bij het inlezen om de lijst te vervangen). Je ziet eerst wat er verandert. Werknemers zien de artikels (zonder prijzen) bij gebruikt materiaal.')}</h2>
       <p class="muted small">Sleep een prijslijst op een leverancier of ergens op deze kaart, of tik op Inlezen…</p>
+      <p class="pl-stdmargin"><label class="tar-in"><span>Standaardmarge${info('Geldt voor elke leverancier zonder eigen marge. Een marge op een leverancier of op één artikel gaat voor. Je kan ze altijd wijzigen, ook na het inlezen.')}</span>
+        <input id="plStdMargin" inputmode="decimal" value="${nl(cfg.margin ?? 0)}" autocomplete="off" aria-label="Standaardmarge in procent"><small class="muted">%</small></label></p>
       <ul class="pl-list">${known.map((s) => { const l = book.lists[s.id]; const kind = priceKind(s.id); return `<li class="drop-zone-row"><b>${esc(s.name)}</b>
-        <span class="muted small">${l?.items.length ? `${l.items.length.toLocaleString('nl-BE')} artikels · ${esc(kind)} · bijgewerkt ${esc(dateOf(l.importedAt))}${l.pricesAt ? ` · prijzen Cebeo ${esc(dateOf(l.pricesAt))}` : ''}` : 'nog niet ingelezen'}</span>
-        <span class="row nowrap">${s.id === 'cebeo' && ctx.cebeoPrices && l?.items.length ? `<button type="button" class="btn secondary small" data-act="cebeo-upd" title="Actuele prijzen ophalen bij Cebeo">↻ Prijzen</button>` : ''}${l?.items.length ? `<button type="button" class="link small" data-browse="${esc(s.id)}">${browse === s.id ? 'Getoond' : 'Alles tonen'}</button>` : ''}<label class="btn secondary small">Inlezen…<input type="file" hidden accept=".xlsx,.csv,.txt,text/csv" data-import="${esc(s.id)}" data-name="${esc(s.name)}"></label>
+        <span class="muted small">${l?.items.length ? `${l.items.length.toLocaleString('nl-BE')} artikels · ${esc(kind)} · bijgewerkt ${esc(dateOf(l.importedAt))}${l.file ? ` · ${esc(l.file)}` : ''}${l.pricesAt ? ` · prijzen Cebeo ${esc(dateOf(l.pricesAt))}` : ''}` : 'nog niet ingelezen'}</span>
+        <span class="row nowrap">${supMargin(s.id)}${s.id === 'cebeo' && ctx.cebeoPrices && l?.items.length ? `<button type="button" class="btn secondary small" data-act="cebeo-upd" title="Actuele prijzen ophalen bij Cebeo">↻ Prijzen</button>` : ''}${l?.items.length ? `<button type="button" class="link small" data-browse="${esc(s.id)}">${browse === s.id ? 'Getoond' : 'Alles tonen'}</button>` : ''}<label class="btn secondary small">${l?.items.length ? 'Nieuw bestand…' : 'Inlezen…'}<input type="file" hidden accept=".xlsx,.csv,.txt,text/csv" data-import="${esc(s.id)}" data-name="${esc(s.name)}"></label>
           <button type="button" class="link small" data-edit="${esc(s.id)}" aria-label="Instellingen ${esc(s.name)}">⚙︎</button></span>
         ${editing === s.id ? settingsHtml(s) : ''}</li>`; }).join('')}
-        <li><b>${OWN.name}</b><span class="muted small">${own ? `${own} artikel(s)` : 'zelf toegevoegd, zonder prijslijst'}</span><span class="row nowrap">${own ? `<button type="button" class="link small" data-browse="${OWN.id}">${browse === OWN.id ? 'Getoond' : 'Alles tonen'}</button>` : ''}<button type="button" class="btn secondary small" data-act="pl-add">＋ Artikel</button></span></li></ul>
+        <li><b>${OWN.name}</b><span class="muted small">${own ? `${own} artikel(s)` : 'zelf toegevoegd, zonder prijslijst'}</span><span class="row nowrap">${supMargin(OWN.id)}${own ? `<button type="button" class="link small" data-browse="${OWN.id}">${browse === OWN.id ? 'Getoond' : 'Alles tonen'}</button>` : ''}<button type="button" class="btn secondary small" data-act="pl-add">＋ Artikel</button></span></li></ul>
       <form class="row pl-newsup" id="plNewSup"><input name="n" placeholder="Nieuwe leverancier, bv. Rexel of Loxone" autocomplete="off" aria-label="Naam nieuwe leverancier"><button class="secondary small">＋ Leverancier</button></form>
       <div id="plImport"></div>
       <p class="muted small pl-pub"><button type="button" class="link small" data-act="pl-pub">↻ Artikels voor werknemers bijwerken</button></p></section>
-    <section class="card"><h2>Artikels, prijzen en marges${info(`Zoek op artikelcode of omschrijving. Pas de prijs of de marge aan per artikel. Een lege marge = de standaardmarge (${nl(cfg.margin ?? 0)} %, bij Instellingen → Tarieven), of bij een verkoopprijslijst de prijs uit de lijst. Een nieuwe prijslijst zet de prijs van de artikels in dat bestand terug op de lijstprijs.`)}</h2>
+    <section class="card"><h2>Artikels, prijzen en marges${info(`Zoek op artikelcode, omschrijving, merk (producent) of productref. Pas de prijs of de marge aan per artikel. Een lege marge = de marge van de leverancier, anders de standaardmarge (${nl(cfg.margin ?? 0)} %), of bij een verkoopprijslijst de prijs uit de lijst. Een nieuwe prijslijst zet de prijs van de artikels in dat bestand terug op de lijstprijs.`)}</h2>
       <input type="search" id="plSearch" class="todo-search" placeholder="🔍 ${browse ? `Zoek in ${esc(supName(browse))}…` : 'Zoek een artikel…'}" value="${esc(query)}" autocomplete="off" aria-label="Zoek een artikel">
       <div id="plResults"></div></section>`;
     const results = view.querySelector('#plResults');
     const rowHtml = (x) => {
       const key = priceKey(x.supplier, x.code); const own2 = cfg.margins[key]; const fromList = x.list != null;
       return `<tr data-key="${esc(key)}" data-supplier="${esc(x.supplier)}" data-code="${esc(x.code)}">
-          <td><button type="button" class="link pl-open" data-open title="Artikel aanpassen of verwijderen"><b>${esc(x.desc || x.code)}</b> <span class="muted" aria-hidden="true">✎</span></button><br><small class="muted">${esc(supName(x.supplier))} · ${esc(x.code)}${x.unit ? ` · per ${esc(x.unit)}` : ''}${fromList ? ` · lijstprijs ${eur(x.list)}` : ''}</small></td>
+          <td><button type="button" class="link pl-open" data-open title="Artikel aanpassen of verwijderen"><b>${esc(x.desc || x.code)}</b> <span class="muted" aria-hidden="true">✎</span></button><br><small class="muted">${esc(supName(x.supplier))} · ${esc(x.code)}${x.brand ? ` · ${esc(x.brand)}` : ''}${x.ref ? ` · ref ${esc(x.ref)}` : ''}${x.unit ? ` · per ${esc(x.unit)}` : ''}${fromList ? ` · lijstprijs ${eur(x.list)}` : ''}</small></td>
           <td>${fromList && book.lists[x.supplier]?.items.find((i) => i[0] === x.code)?.[3] == null
             ? `<span class="muted small" title="Lijstprijs min de korting van de leverancier">${eur(x.net)}</span>`
             : `<span class="tar-in"><small class="muted">€</small><input class="pl-net" inputmode="decimal" value="${nl(x.net)}" aria-label="Aankoopprijs"></span>`}</td>
@@ -495,7 +527,7 @@ export async function pricesView(view, ctx) {
         if (netIn && e.target === netIn) {
           const v = num(netIn.value);
           if (v === null || v < 0) return toast('Vul een geldige prijs in.', 'err');
-          await book.changeList(supplier, supplier, (l) => { l.items = l.items.map((x) => (x[0] === code ? [x[0], x[1], x[2], v, ...(x[4] != null ? [x[4]] : [])] : x)); });
+          await book.changeList(supplier, supplier, (l) => { l.items = l.items.map((x) => (x[0] === code ? withNet(x, v) : x)); });
           toast('Prijs bewaard', 'ok');
         } else if (e.target === mgIn) {
           const v = mgIn.value.trim() === '' ? null : num(mgIn.value);
@@ -508,6 +540,19 @@ export async function pricesView(view, ctx) {
         tr.querySelector('.pl-sale').textContent = eur(priceOf(book.cfg, supplier, item).sale);
       } catch (err) { toast(err.message, 'err'); }
     };
+    // standaardmarge en marge per leverancier: meteen bewaren bij het wijzigen
+    const saveMargin = async (inp, apply, label) => {
+      const raw = inp.value.trim();
+      const v = raw === '' ? null : num(raw);
+      if (raw && (v === null || v < 0)) { toast('Vul een geldige marge in.', 'err'); return; }
+      try { await book.change(apply(v)); toast(label(v), 'ok'); draw(); } catch (err) { toast(err.message, 'err'); }
+    };
+    view.querySelector('#plStdMargin').onchange = (e) => saveMargin(e.target, (v) => (c) => { c.margin = v ?? 0; }, (v) => `Standaardmarge ${nl(v ?? 0)} % bewaard`);
+    view.querySelectorAll('[data-supmargin]').forEach((inp) => inp.onchange = () => {
+      const id = inp.dataset.supmargin;
+      saveMargin(inp, (v) => (c) => { c.suppliers[id] = { ...(c.suppliers[id] ?? {}), ...(c.suppliers[id]?.name ? {} : { name: supName(id) }), margin: v }; },
+        (v) => (v === null ? `${supName(id)}: standaardmarge` : `Marge ${supName(id)} ${nl(v)} % bewaard`));
+    });
     view.querySelector('[data-act=cebeo-upd]')?.addEventListener('click', () => cebeoFlow(view.querySelector('#plImport'), book, ctx, () => draw()).catch((e) => toast(e.message, 'err')));
     view.querySelector('[data-act=pl-add]').onclick = () => addOwnFlow(view.querySelector('#plImport'), book, () => afterImport(OWN.id));
     view.querySelector('[data-act=pl-pub]').onclick = async (e) => {
@@ -550,11 +595,13 @@ export async function pricesView(view, ctx) {
         e.preventDefault();
         const name = form.elements.name.value.trim();
         const d = form.elements.discount.value.trim() ? num(form.elements.discount.value) : null;
+        const mg = form.elements.margin.value.trim() ? num(form.elements.margin.value) : null;
         if (!name) return toast('Geef een naam.', 'err');
         if (form.elements.discount.value.trim() && (d === null || d < 0 || d >= 100)) return toast('Vul een korting tussen 0 en 100 % in.', 'err');
+        if (form.elements.margin.value.trim() && (mg === null || mg < 0)) return toast('Vul een geldige marge in.', 'err');
         const renamed = name !== (book.cfg.suppliers?.[id]?.name ?? SUPPLIERS.find((s) => s.id === id)?.name);
         try {
-          await book.change((c) => { c.suppliers[id] = { ...(c.suppliers[id] ?? {}), name, discount: d }; });
+          await book.change((c) => { c.suppliers[id] = { ...(c.suppliers[id] ?? {}), name, discount: d, margin: mg }; });
           editing = null; toast('Bewaard', 'ok'); draw();
           if (renamed) await publish(id);
         } catch (err) { toast(err.message, 'err'); }
@@ -593,7 +640,7 @@ function editItemDialog(book, supplier, code, supplierName) {
     wrap.className = 'modal-backdrop';
     wrap.innerHTML = `<form class="modal pl-edit" role="dialog" aria-modal="true" aria-labelledby="plEditT">
       <h2 id="plEditT">Artikel aanpassen</h2>
-      <p class="muted small">${esc(supplierName)} · code ${esc(code)}</p>
+      <p class="muted small">${esc(supplierName)} · code ${esc(code)}${item[5] ? ` · ${esc(item[5])}` : ''}${item[6] ? ` · ref ${esc(item[6])}` : ''}</p>
       <div class="form-grid">
         <label style="grid-column:1/-1"><span>Omschrijving</span><input name="desc" value="${esc(item[1])}" autocomplete="off" required></label>
         <label><span>Eenheid</span><input name="unit" value="${esc(item[2])}" placeholder="st, m, …" autocomplete="off"></label>
@@ -640,10 +687,7 @@ function editItemDialog(book, supplier, code, supplierName) {
         await book.changeList(supplier, supplierName, (l) => {
           l.items = l.items.map((x) => {
             if (x[0] !== code) return x;
-            const y = [x[0], desc, unit, net !== undefined ? net : x[3]];
-            const sale = list !== undefined ? list : x[4];
-            if (sale != null) y.push(sale);
-            return y;
+            return makeItem(x[0], desc, unit, net !== undefined ? net : x[3], list !== undefined ? list : x[4], x[5], x[6]);
           });
         });
         await book.change((c) => {
@@ -750,14 +794,21 @@ async function cebeoFlow(box, book, ctx, done) {
 
 /** Prijslijst inlezen: kolommen kiezen, voorbeeld en verschil tonen, dan pas bewaren */
 async function importFlow(box, book, file, supplierId, supplierName, done) {
+  if (/\.xls$/i.test(file.name)) {
+    box.innerHTML = '<div class="error">Dit is een oud Excel-bestand (.xls). Open het in Excel en bewaar het als <b>Excel-werkmap (.xlsx)</b>, of als CSV. Lees dat bestand dan in.</div>';
+    return;
+  }
   box.innerHTML = '<p class="muted">Bestand lezen…</p>';
   const rows = (await readTable(file)).filter((r) => r && r.length);
   if (rows.length < 2) { box.innerHTML = '<div class="error">Het bestand bevat geen tabel.</div>'; return; }
   const start = headerRow(rows);
   const header = rows[start].map((x) => String(x ?? '').trim());
   const saved = supplierId ? book.cfg.suppliers[supplierId]?.map : null;
-  // bewaarde kolomkeuze van deze leverancier, als de kolomnamen nog kloppen
-  let map = saved && saved.headerSig === header.join('|') ? { ...saved } : guessColumns(header);
+  // bewaarde kolomkeuze van deze leverancier, als de kolomnamen nog kloppen; een nieuw bestand met andere
+  // kolommen (bv. een nieuwe export van Cebeo): opnieuw raden, je kan elke kolom zelf nog kiezen
+  let map = saved && saved.headerSig === header.join('|') ? { ...guessColumns(header), ...saved } : guessColumns(header);
+  let replace = false; // true = enkel de artikels uit dit bestand houden
+  const prevFile = supplierId ? book.lists[supplierId]?.file ?? book.cfg.suppliers?.[supplierId]?.file : null;
   const opts = (sel, optional) => `${optional ? '<option value="-1">— geen —</option>' : '<option value="-1">— kies —</option>'}${header.map((h, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(h || `Kolom ${i + 1}`)}</option>`).join('')}`;
   const render = async () => {
     map.sale ??= -1;
@@ -777,15 +828,21 @@ async function importFlow(box, book, file, supplierId, supplierName, done) {
         ${map.sale >= 0 && map.net < 0 ? `<label><span>Korting op de verkoopprijs (%)${info('Je vaste korting bij deze leverancier. Daarmee rekent de app je aankoopprijs uit voor de nacalculatie. Later aan te passen met ⚙︎ bij de leverancier.')}</span><input id="plDisc" inputmode="decimal" value="${nl(disc)}" placeholder="bv. 30" autocomplete="off"></label>` : ''}
         <label><span>Eenheid</span><select data-col="unit" data-native>${opts(map.unit, true)}</select></label>
         <label><span>Prijs per (aantal)${info('Bv. kabel aan een prijs per 100 m. De app rekent om naar de prijs per stuk of meter.')}</span><select data-col="per" data-native>${opts(map.per, true)}</select></label>
+        <label><span>Merk / producent${info('Bv. de kolom "Brand NL" bij Cebeo. Zoek je op "wibe", dan vind je alle artikels van dat merk.')}</span><select data-col="brand" data-native>${opts(map.brand ?? -1, true)}</select></label>
+        <label><span>Productref${info('De referentie van de producent, bv. GV2ME10. Ook daarop kan je zoeken.')}</span><select data-col="ref" data-native>${opts(map.ref ?? -1, true)}</select></label>
       </div>
+      ${prevList?.items.length ? `<fieldset class="pl-mode"><legend>Huidige lijst${prevFile ? ` (${esc(prevFile)})` : ''}: ${prevList.items.length.toLocaleString('nl-BE')} artikels</legend>
+        <label><input type="radio" name="plMode" value="merge" ${replace ? '' : 'checked'}> Bijwerken: artikels uit dit bestand bijwerken of toevoegen, de andere blijven staan</label>
+        <label><input type="radio" name="plMode" value="replace" ${replace ? 'checked' : ''}> Vervangen: enkel de artikels uit dit nieuwe bestand houden${info('Voor een volledig nieuwe prijslijst van de leverancier. Artikels die niet meer in het bestand staan, verdwijnen. Je eigen marges per artikel blijven bewaard.')}</label></fieldset>` : ''}
       ${items.length ? `<p><b>${items.length.toLocaleString('nl-BE')}</b> artikels in het bestand${skipped ? ` · ${skipped} rij(en) overgeslagen (geen code of prijs)` : ''}.</p>
         <div class="table-wrap"><table class="pl-table"><thead><tr><th>Code</th><th>Omschrijving</th><th>Eenheid</th><th class="num">Aankoop</th><th class="num">Verkoop</th></tr></thead>
         <tbody>${items.slice(0, 5).map((x) => `<tr><td>${esc(x[0])}</td><td>${esc(x[1])}</td><td>${esc(x[2])}</td><td class="num">${x[3] == null ? '<small class="muted">via korting</small>' : eur(x[3])}</td><td class="num">${x[4] == null ? '<small class="muted">+ marge</small>' : eur(x[4])}</td></tr>`).join('')}</tbody></table></div>
-        ${prevList?.items.length ? `<p class="pl-diff"><b>${diff.added}</b> nieuw · <b>${diff.changed.length}</b> prijs gewijzigd · <b>${diff.kept}</b> niet in dit bestand (blijven staan).</p>
+        ${prevList?.items.length ? `<p class="pl-diff"><b>${diff.added}</b> nieuw · <b>${diff.changed.length}</b> prijs gewijzigd · <b>${diff.kept}</b> niet in dit bestand (${replace ? '<b class="danger">verdwijnen</b>' : 'blijven staan'}).</p>
           ${top.length ? `<details class="pl-changes"><summary>Grootste wijzigingen</summary><ul>${top.map((x) => `<li>${esc(x.desc || x.code)}: ${eur(x.old)} → ${eur(x.net)} <b class="${x.pct > 0 ? 'danger' : 'ok-text'}">${x.pct > 0 ? '+' : ''}${x.pct?.toLocaleString('nl-BE') ?? ''} %</b></li>`).join('')}</ul></details>` : ''}` : ''}`
         : '<p class="warn-text">Kies de kolom met de artikelcode en minstens één prijs (aankoop of verkoop).</p>'}
       <div class="row"><button type="button" class="primary" data-act="plsave" ${items.length ? '' : 'disabled'}>Bewaren</button><button type="button" class="secondary" data-act="plcancel">Annuleren</button></div></div>`;
     box.querySelectorAll('[data-col]').forEach((s) => s.onchange = () => { map = { ...map, [s.dataset.col]: Number(s.value) }; render(); });
+    box.querySelectorAll('input[name=plMode]').forEach((r) => r.onchange = () => { replace = r.value === 'replace' && r.checked; render(); });
     box.querySelector('[data-act=plcancel]').onclick = () => { box.innerHTML = ''; };
     box.querySelector('[data-act=plsave]').onclick = async (e) => {
       let id = supplierId;
@@ -802,7 +859,10 @@ async function importFlow(box, book, file, supplierId, supplierName, done) {
       e.target.textContent = 'Bewaren…';
       try {
         // zelf aangepaste omschrijvingen en verwijderde artikels blijven zoals ze waren
-        const saved2 = await book.changeList(id, name, (l) => { l.items = applyEdits(mergeItems(l.items, items), id, book.cfg.edits); l.file = file.name; l.importedAt = Date.now(); });
+        if (replace && diff.kept && !(await confirmDialog({ title: 'Lijst vervangen?', text: `${diff.kept.toLocaleString('nl-BE')} artikel(s) die niet in ${file.name} staan, verdwijnen uit ${name}. Werknemers vinden ze dan ook niet meer.`, ok: 'Vervangen', cancel: 'Annuleren' }))) {
+          e.target.disabled = false; e.target.textContent = 'Bewaren'; return;
+        }
+        const saved2 = await book.changeList(id, name, (l) => { l.items = applyEdits(replace ? items : mergeItems(l.items, items), id, book.cfg.edits); l.file = file.name; l.importedAt = Date.now(); });
         // naam, korting en andere instellingen van de leverancier behouden
         await book.change((c) => { c.suppliers[id] = { ...(c.suppliers[id] ?? {}), name, deleted: false, ...(d !== undefined ? { discount: d } : {}), map: { ...map, headerSig: header.join('|') }, importedAt: Date.now(), file: file.name, count: saved2.items.length }; });
         toast(`Prijslijst ${name} bijgewerkt (${items.length} artikels)`, 'ok');
