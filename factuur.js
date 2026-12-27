@@ -16,7 +16,11 @@ const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-
 const h2 = (min) => round2(min / 60);
 
 // ---------- Berekenen (ook getest) ----------
-/** Bevestigde uren en materiaal van één project in een periode; open dagen met iets van dit project apart */
+/**
+ * Uren van bevestigde dagen en al het gebruikte materiaal van één project in een periode.
+ * Materiaal telt ook op een dag die (nog) niet bevestigd is: bv. materiaal dat het beheer bij het project toevoegde.
+ * Open dagen met uren op dit project apart (die uren tellen nog niet mee).
+ */
 export function gatherProject(master, regs, pid, from, to) {
   const emp = new Map(alive(master.employees).map((e) => [e.username, e.name]));
   const p = master.projects.find((x) => x.id === pid);
@@ -31,13 +35,13 @@ export function gatherProject(master, regs, pid, from, to) {
       const mm = (d.material ?? []).filter((x) => x.projectId === pid && !x.own);
       if (!mine.length && !mm.length) continue;
       const employee = emp.get(reg.username) ?? reg.username;
-      if (d.status !== 'bevestigd') { open.push({ date, employee }); continue; }
+      // gekozen uit een prijslijst: leverancier en code mee (zo is de juiste prijs meteen gekend)
+      for (const x of mm) mats.push({ date, employee, articleId: x.articleId ?? null, description: x.description ?? '', qty: Number(x.qty) || 0, unit: x.unit ?? '', code: x.code ?? null, supplier: x.supplier ?? null });
+      if (d.status !== 'bevestigd') { if (mine.some((s) => s.kind !== 'pauze')) open.push({ date, employee }); continue; }
       for (const s of mine) {
         if (s.kind === 'pauze') continue;
         segs.push({ date, employee, start: s.start, end: s.end, kind: s.kind, workType: s.workType ?? p?.work_type ?? null, km: Number(s.km) || 0, note: s.note ?? '' });
       }
-      // gekozen uit een prijslijst: leverancier en code mee (zo is de juiste prijs meteen gekend)
-      for (const x of mm) mats.push({ date, employee, articleId: x.articleId ?? null, description: x.description ?? '', qty: Number(x.qty) || 0, unit: x.unit ?? '', code: x.code ?? null, supplier: x.supplier ?? null });
     }
   }
   const k = (r) => `${r.date}|${r.employee}|${r.start ?? ''}`;
@@ -179,10 +183,20 @@ export function composeConcept(master, data0, cfg, lists, ov = {}) {
   c.hours.push(...(ov.extraHours ?? []).map((x) => ({ key: `extra:${x.id}`, extra: true, workType: x.workType ?? null, label: x.label || workTypeName(master, x.workType) || 'Werkuren', qty: x.qty ?? null, rate: x.rate !== undefined ? x.rate : cfg.rates?.[x.workType] ?? null })));
   c.mats = c.mats.filter((l) => !goneM.has(l.key));
   c.mats.push(...(ov.extraMats ?? []).map((x) => ({ key: `extra:${x.id}`, extra: true, desc: x.desc ?? '', unit: x.unit ?? '', code: x.match?.code ?? '', supplier: x.match?.supplier ?? null, qty: x.qty ?? null, net: x.net ?? null, margin: x.margin ?? cfg.margin ?? 0, match: x.match ?? null })));
-  for (const l of c.hours) { const { removed: _r, ...o } = ov.hours?.[l.key] ?? {}; Object.assign(l, o); }
+  // eigen aanpassingen erop. Een zelf aangepast aantal vervalt als het geregistreerde aantal intussen veranderde
+  // (bv. materiaal aangepast bij het project): dan geldt weer wat geregistreerd is.
+  const apply = (l, src) => {
+    const { removed: _r, base, ...o } = src ?? {};
+    if (!l.extra) {
+      l.baseQty = l.qty;
+      if ('qty' in o && base !== undefined && base !== l.qty) delete o.qty;
+    }
+    Object.assign(l, o);
+  };
+  for (const l of c.hours) apply(l, ov.hours?.[l.key]);
   Object.assign(c.travel, ov.travel ?? {});
   Object.assign(c.km, ov.km ?? {});
-  for (const l of c.mats) { const { removed: _r, ...o } = ov.mats?.[l.key] ?? {}; Object.assign(l, o); }
+  for (const l of c.mats) apply(l, ov.mats?.[l.key]);
   c.removed = goneH.size + goneM.size;
   return { data, concept: c };
 }
@@ -461,12 +475,12 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
     const unpriced = concept.mats.filter((l) => l.net == null);
     box.innerHTML = `<section class="card fb-concept"><h2>Concept · ${esc(pname)}</h2>
       <p class="muted small">${esc(customer?.name ?? 'Geen klant')} · ${esc(dLong(fm.from))} tot ${esc(dLong(fm.to))} · factuurdatum ${esc(dLong(fm.date))} → OneDrive <code>${esc(invoiceFolder(folders.facturen, fm.date))}</code></p>
-      ${data.open.length ? `<div class="notice">⚠ ${data.open.length} dag(en) met dit project zijn nog niet bevestigd en tellen niet mee: ${data.open.slice(0, 6).map((o) => `${esc(o.employee)} ${esc(fmtDate(o.date, { day: 'numeric', month: 'short' }))}`).join(', ')}${data.open.length > 6 ? ', …' : ''}.</div>` : ''}
+      ${data.open.length ? `<div class="notice">⚠ ${data.open.length} dag(en) met uren op dit project zijn nog niet bevestigd; die uren tellen niet mee (het materiaal wel): ${data.open.slice(0, 6).map((o) => `${esc(o.employee)} ${esc(fmtDate(o.date, { day: 'numeric', month: 'short' }))}`).join(', ')}${data.open.length > 6 ? ', …' : ''}.</div>` : ''}
       ${overlap.length ? `<div class="notice">⚠ Er bestaat al een bijlage voor dit project die deze periode overlapt (${overlap.map((r) => `${esc(dLong(r.from))} – ${esc(dLong(r.to))}`).join('; ')}).</div>` : ''}
       ${!data.segs.length && !data.mats.length ? '<p class="warn-text">Geen bevestigde uren of materiaal voor dit project in deze periode.</p>' : ''}
       <h3>Uren</h3>
       ${concept.hours.length ? `<table class="fb-table"><thead><tr><th>Soort werk</th><th class="num">Uren</th><th class="num">Tarief</th><th class="num">Bedrag</th><th></th></tr></thead><tbody>
-        ${concept.hours.map((l, i) => `<tr><td>${typeSelect(l, i)}${l.extra ? ' <small class="muted">zelf toegevoegd</small>' : ''}</td><td class="num">${inp(`data-h="${i}" data-f="qty"`, l.qty)}</td><td class="num">${inp(`data-h="${i}" data-f="rate" class="${l.rate == null ? 'bad' : ''}"`, l.rate)}</td><td class="num">${eur(lineAmount(l.qty, l.rate))}</td><td>${delBtn('h', i)}</td></tr>`).join('')}
+        ${concept.hours.map((l, i) => `<tr><td>${typeSelect(l, i)}${l.extra ? ' <small class="muted">zelf toegevoegd</small>' : ''}</td><td class="num">${inp(`data-h="${i}" data-f="qty"`, l.qty)}${regHint('h', i, l)}</td><td class="num">${inp(`data-h="${i}" data-f="rate" class="${l.rate == null ? 'bad' : ''}"`, l.rate)}</td><td class="num">${eur(lineAmount(l.qty, l.rate))}</td><td>${delBtn('h', i)}</td></tr>`).join('')}
         </tbody></table>` : '<p class="muted small">Geen werkuren.</p>'}
       <p><button type="button" class="link small" data-act="add-hour">＋ Uurregel toevoegen</button></p>
       ${showTravel(concept, ov) ? `<h3>Verplaatsing</h3>
@@ -479,7 +493,7 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
         ${concept.mats.map((l, i) => `<tr class="${l.net == null ? 'fb-bad' : ''}"><td>${l.extra ? `<input data-xd="${i}" value="${esc(l.desc)}" placeholder="Omschrijving" autocomplete="off" style="width:100%;text-align:left">` : `<b>${esc(l.desc)}</b>`}<br><small class="muted">${l.match ?`${esc(book.lists[l.match.supplier]?.name ?? l.match.supplier)} · ${esc(l.match.code)}${norm(l.match.desc) !== norm(l.desc) ? ` · ${esc(l.match.desc)}` : ''}` : 'geen prijs gevonden'}</small>
             <button type="button" class="link small" data-find="${i}">${l.match ? 'Ander artikel' : '🔍 Prijs zoeken'}</button>
             ${search === i ? `<div class="fb-search"><input type="search" placeholder="Zoek in de prijslijsten…" autocomplete="off" value="${esc(l.desc)}"><ul></ul></div>` : ''}</td>
-          <td class="num" data-l="Aantal${l.unit ? ` (${esc(l.unit)})` : ''}">${inp(`data-m="${i}" data-f="qty"`, l.qty, '4.5em')} <small class="muted fb-unit">${esc(l.unit)}</small></td>
+          <td class="num" data-l="Aantal${l.unit ? ` (${esc(l.unit)})` : ''}">${inp(`data-m="${i}" data-f="qty"`, l.qty, '4.5em')} <small class="muted fb-unit">${esc(l.unit)}</small>${regHint('m', i, l)}</td>
           <td class="num" data-l="Netto">${inp(`data-m="${i}" data-f="net"`, l.net, '5.5em')}</td>
           <td class="num" data-l="Marge %">${inp(`data-m="${i}" data-f="margin"`, l.margin, '4em')}${l.match && l.margin !== l.match.margin ? `<button type="button" class="link small" data-pin="${i}" title="Als marge van dit artikel bewaren">📌</button>` : ''}</td>
           <td class="num" data-l="Prijs">${eur(matPrice(l))}</td><td class="num" data-l="Bedrag"><b>${eur(lineAmount(l.qty, matPrice(l)))}</b></td><td>${delBtn('m', i)}</td></tr>`).join('')}
@@ -499,6 +513,9 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
   // soort werk per uurregel: andere keuze = alle uren van die regel krijgen dat soort werk (ook in de urenlijst)
   const delBtn = (g, i) => `<button type="button" class="link danger small" data-del="${g}${i}" title="Regel verwijderen" aria-label="Regel verwijderen">✕</button>`;
   const newId = () => Math.random().toString(36).slice(2, 10);
+  // zelf een ander aantal ingevuld dan geregistreerd: tonen, met terugzetten
+  const regHint = (g, i, l) => (!l.extra && l.baseQty != null && l.qty !== l.baseQty
+    ? `<br><button type="button" class="link small" data-reg="${g}${i}" title="Het geregistreerde aantal nemen">geregistreerd: ${nl(l.baseQty)} ↺</button>` : '');
   const typeSelect = (l, i) => {
     const types = workTypesOf(m);
     const cur = l.extra ? l.workType ?? '' : l.key === 'atelier' ? ATELIER : l.key.slice(5);
@@ -515,10 +532,11 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
       if (el.value.trim() && (v === null || v < 0)) { toast('Vul een geldig getal in.', 'err'); return; }
       const f = el.dataset.f;
       // onthouden in het concept (per uurregel, verplaatsing/km of materiaalregel)
-      const put = (group, key, val) => { ov[group] ??= {}; if (key == null) ov[group][f] = val; else ov[group][key] = { ...(ov[group][key] ?? {}), [f]: val }; };
-      if (el.dataset.h != null) put('hours', concept.hours[Number(el.dataset.h)].key, v);
+      // bij een aantal: ook onthouden wat er toen geregistreerd was (verandert dat, dan vervalt je aantal)
+      const put = (group, l, val) => { ov[group] ??= {}; ov[group][l.key] = { ...(ov[group][l.key] ?? {}), [f]: val, ...(f === 'qty' && !l.extra ? { base: l.baseQty } : {}) }; };
+      if (el.dataset.h != null) put('hours', concept.hours[Number(el.dataset.h)], v);
       else if (el.dataset.t) { ov[el.dataset.t] = { ...(ov[el.dataset.t] ?? {}), [f]: v }; ov.showTravel = true; }
-      else if (el.dataset.m != null) put('mats', concept.mats[Number(el.dataset.m)].key, f === 'margin' ? v ?? 0 : v);
+      else if (el.dataset.m != null) put('mats', concept.mats[Number(el.dataset.m)], f === 'margin' ? v ?? 0 : v);
       compose(); draw(); saveSoon();
     });
     box.querySelectorAll('select[data-type]').forEach((s) => s.onchange = () => {
@@ -545,6 +563,13 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
       if (search != null) search = null;
       compose(); draw(); saveSoon();
       toast(l.extra ? 'Regel verwijderd' : g === 'hours' ? 'Regel verwijderd, ook van de urenlijst' : 'Regel verwijderd', 'ok');
+    });
+    box.querySelectorAll('[data-reg]').forEach((b) => b.onclick = () => {
+      const g = b.dataset.reg[0] === 'h' ? 'hours' : 'mats';
+      const l = concept[g][Number(b.dataset.reg.slice(1))];
+      const o = ov[g]?.[l.key];
+      if (o) { delete o.qty; delete o.base; }
+      compose(); draw(); saveSoon();
     });
     box.querySelector('[data-act=restore]')?.addEventListener('click', () => { restoreLines(ov); compose(); draw(); saveSoon(); });
     box.querySelector('[data-act=add-hour]').onclick = () => {
@@ -815,7 +840,7 @@ function resultView(box, { ctx, book, drive, folders, data, concept, offer, fm }
     const noRate = [...concept.hours, concept.travel, concept.km].filter((l) => l.qty && l.rate == null).length;
     box.innerHTML = `<section class="card fb-concept"><h2>${esc(pname)}</h2>
       <p class="muted small">${esc(customer?.name ?? 'Geen klant')} · ${esc(dLong(fm.from))} tot ${esc(dLong(fm.to))}</p>
-      ${data.open.length ? `<div class="notice">⚠ ${data.open.length} dag(en) met dit project zijn nog niet bevestigd en tellen niet mee.</div>` : ''}
+      ${data.open.length ? `<div class="notice">⚠ ${data.open.length} dag(en) met uren op dit project zijn nog niet bevestigd; die uren tellen niet mee.</div>` : ''}
       ${noRate ? `<div class="notice">⚠ ${noRate} soort(en) uren zonder tarief tellen als € 0. Vul ze in bij Instellingen → Tarieven.</div>` : ''}
       <div class="nc-sum">
         <div><span>Uren (${esc(nl(round2(concept.hours.reduce((s, l) => s + (l.qty || 0), 0))))} u)</span><b>${eur(c.hours)}</b></div>

@@ -362,7 +362,8 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       const link = pk ? { description: pk.description, unit: line.unit || pk.unit || '', articleId: pk.articleId ?? null, code: pk.code ?? null, supplier: pk.supplier ?? null, catalogDesc: pk.catalogDesc ?? null }
         : { description: line.description, unit: line.unit ?? '', articleId: null };
       const d = today(); const mo = d.slice(0, 7);
-      ctx.store.change(PATHS.reg(mo, me), { username: me, month: mo, days: {} }, (reg) => {
+      const who = me ?? 'beheer'; // beheer zonder werknemerslogin
+      ctx.store.change(PATHS.reg(mo, who), { username: who, month: mo, days: {} }, (reg) => {
         const day = reg.days[d] ?? { segments: [], material: [] };
         day.material = [...(day.material ?? []), { id: uid(), qty: line.qty ?? 1, ...link, projectId: pid, ...(photos.length ? { photos } : {}) }];
         reg.days[d] = { ...day, updated: Date.now() };
