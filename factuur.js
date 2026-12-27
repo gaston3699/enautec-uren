@@ -1,7 +1,8 @@
 // Factuurbijlage voor projecten in regie: uren per soort werk, verplaatsing, km en materiaal met prijzen.
 // Concept → nakijken en aanpassen → afronden: PDF-bijlage (met prijzen) en urenlijst (zonder prijzen)
 // naar OneDrive in <map facturen>/<jaar>/Q<kwartaal> volgens de factuurdatum. Enkel voor het beheer.
-import { esc, info, toast, alive, projectLabel } from './ui.js';
+import { esc, info, toast, alive, projectLabel, suggestOn } from './ui.js';
+import { parseNeedLine } from './needs.js';
 import { today, localTime, fmtDate, isDate, datesBetween, shiftDate } from './time.js';
 import { workTypeName, workTypesOf, isDone } from './projects.js';
 import { KINDS } from './engine.js';
@@ -18,7 +19,7 @@ const h2 = (min) => round2(min / 60);
 // ---------- Berekenen (ook getest) ----------
 /**
  * Uren van bevestigde dagen en al het gebruikte materiaal van één project in een periode.
- * Materiaal telt ook op een dag die (nog) niet bevestigd is: bv. materiaal dat het beheer bij het project toevoegde.
+ * Materiaal telt ook op een dag die (nog) niet bevestigd of als "niet gewerkt" aangeduid is: bv. materiaal dat het beheer bij het project toevoegde.
  * Open dagen met uren op dit project apart (die uren tellen nog niet mee).
  */
 export function gatherProject(master, regs, pid, from, to) {
@@ -30,8 +31,9 @@ export function gatherProject(master, regs, pid, from, to) {
   const open = [];
   for (const reg of regs) {
     for (const [date, d] of Object.entries(reg.days ?? {})) {
-      if (!dates.has(date) || d.status === 'nietgewerkt') continue;
-      const mine = (d.segments ?? []).filter((s) => s.projectId === pid);
+      if (!dates.has(date)) continue;
+      // "niet gewerkt": geen uren, maar materiaal dat die dag bij het project kwam, telt wel
+      const mine = d.status === 'nietgewerkt' ? [] : (d.segments ?? []).filter((s) => s.projectId === pid);
       const mm = (d.material ?? []).filter((x) => x.projectId === pid && !x.own);
       if (!mine.length && !mm.length) continue;
       const employee = emp.get(reg.username) ?? reg.username;
@@ -210,6 +212,20 @@ export function removeLine(ov, group, l) {
 /** Verwijderde regels terugzetten */
 export function restoreLines(ov) {
   for (const g of ['hours', 'mats']) for (const [k, v] of Object.entries(ov[g] ?? {})) if (v?.removed) { const { removed: _r, ...o } = v; if (Object.keys(o).length) ov[g][k] = o; else delete ov[g][k]; }
+  return ov;
+}
+/**
+ * Zelf toegevoegde materiaalregel: een artikel uit de prijslijsten gekozen (zoals bij Materiaal gebruikt van een project).
+ * Omschrijving, eenheid, prijs en marge komen van het artikel; een vooraan getypt aantal ("10 m kabel") gaat naar Aantal.
+ */
+export function pickExtraMat(ov, key, hit, qty = null) {
+  ov.extraMats = (ov.extraMats ?? []).map((x) => (`extra:${x.id}` === key
+    ? { ...x, desc: hit.desc || hit.code, unit: hit.unit || x.unit || '', match: hit, net: hit.net ?? null, margin: hit.margin, ...(qty != null ? { qty } : {}) } : x));
+  if (ov.mats?.[key]) {
+    const { match: _m, net: _n, margin: _g, ...rest } = ov.mats[key];
+    if (qty != null) delete rest.qty;
+    if (Object.keys(rest).length) ov.mats[key] = rest; else delete ov.mats[key];
+  }
   return ov;
 }
 /** Toont het concept verplaatsing en km? Enkel als er verplaatsing of km is, of als je die zelf toevoegde. */
@@ -490,7 +506,7 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
       </tbody></table>` : `<p class="muted small">Geen verplaatsing of km in deze periode. <button type="button" class="link small" data-act="add-travel">＋ Verplaatsing of km toevoegen</button></p>`}
       <h3>Materiaal${info('Netto = prijslijst (of zelf ingevuld). De marge kan je hier per regel aanpassen voor deze factuur; met 📌 bewaar je ze als marge van dat artikel.')}</h3>
       ${concept.mats.length ? `<div class="table-wrap"><table class="fb-table fb-mats"><thead><tr><th>Omschrijving</th><th class="num">Aantal</th><th class="num">Netto</th><th class="num">Marge %</th><th class="num">Prijs</th><th class="num">Bedrag</th><th></th></tr></thead><tbody>
-        ${concept.mats.map((l, i) => `<tr class="${l.net == null ? 'fb-bad' : ''}"><td>${l.extra ? `<input data-xd="${i}" value="${esc(l.desc)}" placeholder="Omschrijving" autocomplete="off" style="width:100%;text-align:left">` : `<b>${esc(l.desc)}</b>`}<br><small class="muted">${l.match ?`${esc(book.lists[l.match.supplier]?.name ?? l.match.supplier)} · ${esc(l.match.code)}${norm(l.match.desc) !== norm(l.desc) ? ` · ${esc(l.match.desc)}` : ''}` : 'geen prijs gevonden'}</small>
+        ${concept.mats.map((l, i) => `<tr class="${l.net == null ? 'fb-bad' : ''}"><td>${l.extra ? `<input data-xd="${i}" value="${esc(l.desc)}" placeholder="Artikel zoeken of omschrijving typen" autocomplete="off" style="width:100%;text-align:left">` : `<b>${esc(l.desc)}</b>`}<br><small class="muted">${l.match ?`${esc(book.lists[l.match.supplier]?.name ?? l.match.supplier)} · ${esc(l.match.code)}${norm(l.match.desc) !== norm(l.desc) ? ` · ${esc(l.match.desc)}` : ''}` : 'geen prijs gevonden'}</small>
             <button type="button" class="link small" data-find="${i}">${l.match ? 'Ander artikel' : '🔍 Prijs zoeken'}</button>
             ${search === i ? `<div class="fb-search"><input type="search" placeholder="Zoek in de prijslijsten…" autocomplete="off" value="${esc(l.desc)}"><ul></ul></div>` : ''}</td>
           <td class="num" data-l="Aantal${l.unit ? ` (${esc(l.unit)})` : ''}">${inp(`data-m="${i}" data-f="qty"`, l.qty, '4.5em')} <small class="muted fb-unit">${esc(l.unit)}</small>${regHint('m', i, l)}</td>
@@ -583,6 +599,33 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
       compose(); draw(); saveSoon();
       box.querySelector(`input[data-xd="${concept.mats.length - 1}"]`)?.focus();
     };
+    // eigen materiaalregel: voorstellen uit de prijslijsten tijdens het typen, zoals bij Materiaal gebruikt van een project
+    suggestOn(box, 'input[data-xd]', (input) => ({
+      search: (q) => {
+        const hits = searchItems(book.lists, parseNeedLine(q).description, 21, book.cfg);
+        return {
+          items: hits.slice(0, 20).map((x) => ({ label: x.desc || x.code, sub: [x.brand, x.ref, book.lists[x.supplier]?.name ?? x.supplier, x.code, `${eur(x.net)}${x.unit ? ` / ${x.unit}` : ''}`].filter(Boolean).join(' · '), data: x })),
+          note: hits.length > 20 ? 'Er is meer gevonden: typ een extra woord om te verfijnen.' : '',
+        };
+      },
+      onPick: ({ data }) => {
+        const i = Number(input.dataset.xd);
+        const l = concept.mats[i];
+        if (!l?.extra) return;
+        input.onchange = null; // het gekozen artikel gaat voor op wat er getypt stond
+        pickExtraMat(ov, l.key, data, parseNeedLine(input.value).qty);
+        compose(); draw(); saveSoon();
+        setTimeout(() => { const q = box.querySelector(`input[data-m="${i}"][data-f=qty]`); q?.focus(); try { q?.select(); } catch { /* */ } }, 0);
+      },
+    }));
+    box.querySelectorAll('input[data-xd]').forEach((el) => el.onkeydown = (e) => {
+      // Enter → naar het aantal (niet als er een voorstel in de lijst gekozen is: dat gaat voor)
+      if (e.key !== 'Enter' || !el.value.trim() || document.querySelector('.sugg li.on')) return;
+      e.preventDefault();
+      const i = el.dataset.xd;
+      el.dispatchEvent(new Event('change'));
+      setTimeout(() => box.querySelector(`input[data-m="${i}"][data-f=qty]`)?.focus(), 0);
+    });
     box.querySelectorAll('input[data-xd]').forEach((el) => el.onchange = () => {
       const l = concept.mats[Number(el.dataset.xd)];
       ov.extraMats = (ov.extraMats ?? []).map((x) => (`extra:${x.id}` === l.key ? { ...x, desc: el.value.trim() } : x));
