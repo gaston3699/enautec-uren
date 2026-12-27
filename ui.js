@@ -4,7 +4,22 @@ export const plain = (s) => String(s ?? '').toLowerCase().normalize('NFD').repla
 /** Zoekwoorden uit wat er getypt is (zonder accenten) */
 export const queryWords = (q) => plain(q).split(/\s+/).filter(Boolean);
 /** Komen alle zoekwoorden ergens in de tekst voor (ook midden in een woord: "goot" → "kabelgoot")? */
-export const hasWords = (text, words) => { const h = plain(text); return words.every((w) => h.includes(w)); };
+// Spaties, streepjes en schuine strepen tellen niet: "4P25A" vindt ook "4P 25A" en "4P-25A";
+// en een woord van cijfers en letters ook als die stukken los staan ("4P25A" → "4P C25A").
+const SEP = /[\s\-/_.]+/g;
+// "4p25a" → "4p" en "25a": telkens een getal met de letters erachter
+const parts = (w) => w.match(/\d+(?:,\d+)?[a-z]*|[a-z]+/g) ?? [w];
+export const hasWords = (text, words) => {
+  const h = plain(text);
+  let tight = null;
+  return words.every((w) => {
+    if (h.includes(w)) return true;
+    tight ??= h.replace(SEP, '');
+    if (tight.includes(w.replace(SEP, ''))) return true;
+    const p = parts(w);
+    return p.length > 1 && p.every((x) => h.includes(x));
+  });
+};
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 

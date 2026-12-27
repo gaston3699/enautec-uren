@@ -277,6 +277,8 @@ export class Admin {
     const sub = this.groupOf(tab) === 'instellingen' && tab !== 'instellingen';
     el.innerHTML = `${sub ? `<a class="ios-back" href="#beheer/instellingen"><span aria-hidden="true">‹</span> Instellingen</a><h1 class="page-title">${esc(titles[tab] ?? '')}</h1>`
       : tab === 'nieuw' ? `<a class="ios-back" href="#beheer/todo"><span aria-hidden="true">‹</span> Projecten</a><h1 class="page-title">${titles[tab]}</h1>`
+      // een concept afwerken: terug naar Te factureren (daar staan de concepten)
+      : tab === 'bijlage' ? `<a class="ios-back" href="#beheer/tefactureren"><span aria-hidden="true">‹</span> Te factureren</a><h1 class="page-title">${titles[tab]}</h1>`
       : ['prijzen', 'bijlage', 'nacalculatie', 'tefactureren'].includes(tab) ? `<a class="ios-back" href="#beheer/export"><span aria-hidden="true">‹</span> Facturatie</a><h1 class="page-title">${titles[tab]}</h1>`
       : tab === 'offertes' && subId ? '<a class="ios-back" href="#beheer/offertes"><span aria-hidden="true">‹</span> Offertes</a>'
       : titles[tab] && (tab === 'export' || tab === 'offertes') ? `<h1 class="page-title">${titles[tab]}</h1>` : ''}<div id="adminView"></div>`;

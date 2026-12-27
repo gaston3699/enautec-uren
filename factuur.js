@@ -191,6 +191,7 @@ export function composeConcept(master, data0, cfg, lists, ov = {}) {
     const { removed: _r, base, ...o } = src ?? {};
     if (!l.extra) {
       l.baseQty = l.qty;
+      l.origDesc = l.desc; // zoals geregistreerd (een eigen omschrijving komt in o.desc)
       if ('qty' in o && base !== undefined && base !== l.qty) delete o.qty;
     }
     Object.assign(l, o);
@@ -226,6 +227,14 @@ export function pickExtraMat(ov, key, hit, qty = null) {
     if (qty != null) delete rest.qty;
     if (Object.keys(rest).length) ov.mats[key] = rest; else delete ov.mats[key];
   }
+  return ov;
+}
+/** Omschrijving van een materiaalregel op deze factuur (terug naar de geregistreerde omschrijving = de aanpassing weg) */
+export function setMatDesc(ov, key, desc, orig) {
+  const cur = { ...(ov.mats?.[key] ?? {}) };
+  if (desc === orig) delete cur.desc; else cur.desc = desc;
+  ov.mats = { ...(ov.mats ?? {}) };
+  if (Object.keys(cur).length) ov.mats[key] = cur; else delete ov.mats[key];
   return ov;
 }
 /** Toont het concept verplaatsing en km? Enkel als er verplaatsing of km is, of als je die zelf toevoegde. */
@@ -506,7 +515,7 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
       </tbody></table>` : `<p class="muted small">Geen verplaatsing of km in deze periode. <button type="button" class="link small" data-act="add-travel">＋ Verplaatsing of km toevoegen</button></p>`}
       <h3>Materiaal${info('Netto = prijslijst (of zelf ingevuld). De marge kan je hier per regel aanpassen voor deze factuur; met 📌 bewaar je ze als marge van dat artikel.')}</h3>
       ${concept.mats.length ? `<div class="table-wrap"><table class="fb-table fb-mats"><thead><tr><th>Omschrijving</th><th class="num">Aantal</th><th class="num">Netto</th><th class="num">Marge %</th><th class="num">Prijs</th><th class="num">Bedrag</th><th></th></tr></thead><tbody>
-        ${concept.mats.map((l, i) => `<tr class="${l.net == null ? 'fb-bad' : ''}"><td>${l.extra ? `<input data-xd="${i}" value="${esc(l.desc)}" placeholder="Artikel zoeken of omschrijving typen" autocomplete="off" style="width:100%;text-align:left">` : `<b>${esc(l.desc)}</b>`}<br><small class="muted">${l.match ?`${esc(book.lists[l.match.supplier]?.name ?? l.match.supplier)} · ${esc(l.match.code)}${norm(l.match.desc) !== norm(l.desc) ? ` · ${esc(l.match.desc)}` : ''}` : 'geen prijs gevonden'}</small>
+        ${concept.mats.map((l, i) => `<tr class="${l.net == null ? 'fb-bad' : ''}"><td>${l.extra ? `<input data-xd="${i}" value="${esc(l.desc)}" placeholder="Artikel zoeken of omschrijving typen" autocomplete="off" style="width:100%;text-align:left">` : `<input class="fb-desc" data-dd="${i}" value="${esc(l.desc)}" aria-label="Omschrijving op de factuur" title="Tik om de omschrijving aan te passen (enkel op deze factuur)" autocomplete="off">`}<br><small class="muted">${l.match ?`${esc(book.lists[l.match.supplier]?.name ?? l.match.supplier)} · ${esc(l.match.code)}${norm(l.match.desc) !== norm(l.desc) ? ` · ${esc(l.match.desc)}` : ''}` : 'geen prijs gevonden'}</small>
             <button type="button" class="link small" data-find="${i}">${l.match ? 'Ander artikel' : '🔍 Prijs zoeken'}</button>
             ${search === i ? `<div class="fb-search"><input type="search" placeholder="Zoek in de prijslijsten…" autocomplete="off" value="${esc(l.desc)}"><ul></ul></div>` : ''}</td>
           <td class="num" data-l="Aantal${l.unit ? ` (${esc(l.unit)})` : ''}">${inp(`data-m="${i}" data-f="qty"`, l.qty, '4.5em')} <small class="muted fb-unit">${esc(l.unit)}</small>${regHint('m', i, l)}</td>
@@ -625,6 +634,17 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
       const i = el.dataset.xd;
       el.dispatchEvent(new Event('change'));
       setTimeout(() => box.querySelector(`input[data-m="${i}"][data-f=qty]`)?.focus(), 0);
+    });
+    // omschrijving van een regel uit het materiaal aanpassen (bv. een typfout): enkel op deze factuur
+    box.querySelectorAll('input[data-dd]').forEach((el) => {
+      el.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); el.blur(); } };
+      el.onchange = () => {
+        const l = concept.mats[Number(el.dataset.dd)];
+        const v = el.value.trim();
+        if (!l || !v) { el.value = l?.desc ?? ''; return; }
+        setMatDesc(ov, l.key, v, l.origDesc ?? l.desc);
+        compose(); draw(); saveSoon();
+      };
     });
     box.querySelectorAll('input[data-xd]').forEach((el) => el.onchange = () => {
       const l = concept.mats[Number(el.dataset.xd)];

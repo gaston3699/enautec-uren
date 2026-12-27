@@ -723,6 +723,9 @@ span.of-l-desc { padding-bottom: 8px; }
 .pp-used-add label:first-child { flex: 1; }
 .pp-used-add .pp-used-qty { width: 4.5em; flex: none; text-align: right; margin-left: 8px; }
 .pp-used-list { margin: 2px 0 6px; }
+.pp-used-day { margin: 12px 0 2px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.pp-used-day::first-letter { text-transform: uppercase; }
+.pp-used-day:first-child { margin-top: 4px; }
 .pp-used-row { border-bottom: .5px solid var(--line); }
 .pp-used-row > summary { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; list-style: none; cursor: pointer; font-weight: 400; }
 .pp-used-row > summary b { white-space: nowrap; }
@@ -771,7 +774,9 @@ span.of-l-desc { padding-bottom: 8px; }
 .fb-table .num { text-align: right; white-space: nowrap; }
 .fb-table input { text-align: right; padding: 6px 8px; min-height: 0; }
 .fb-table input.bad, .fb-bad input[data-f="net"] { border-color: var(--red); background: var(--red-soft); }
-.fb-bad td:first-child b { color: var(--red-text); }
+.fb-bad td:first-child b, .fb-bad .fb-desc { color: var(--red-text); }
+.fb-table input.fb-desc { text-align: left; width: 100%; font-weight: 700; border-color: transparent; background: transparent; padding: 2px 4px; margin-left: -4px; }
+.fb-table input.fb-desc:hover, .fb-table input.fb-desc:focus { border-color: var(--line); background: var(--surface); }
 .fb-search { margin-top: 6px; }
 .fb-search ul { list-style: none; margin: 4px 0 0; padding: 0; max-height: 220px; overflow-y: auto; }
 .fb-search li { padding: 4px 0; border-bottom: .5px solid var(--line); }

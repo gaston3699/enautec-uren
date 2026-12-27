@@ -275,41 +275,25 @@ export function deleteUsed(ctx, box, redraw) {
 
 function usedHtml(rows, canEdit = () => false) {
   if (!rows.length) return '<p class="muted small">Nog niets gebruikt op dit project.</p>';
-  const groups = new Map();
-  for (const r of rows) {
-    const k = `${needKey(r.description)}|${r.unit ?? ''}`;
-    if (!groups.has(k)) groups.set(k, { description: r.description, unit: r.unit ?? '', qty: 0, rows: [] });
-    const g = groups.get(k);
-    g.qty += Number(r.qty) || 0; g.rows.push(r);
-  }
+  // per dag waarop het ingegeven werd (nieuwste bovenaan), binnen de dag alfabetisch
+  const days = new Map();
+  for (const r of rows) { if (!days.has(r.date)) days.set(r.date, []); days.get(r.date).push(r); }
   const fmtQty = (q) => String(Math.round(q * 100) / 100).replace('.', ',');
   // omschrijving: tik erop om ze aan te passen
   const descInput = (r) => `<input class="pp-need-text pp-used-desc" data-pp="used-desc" value="${esc(r.description)}" aria-label="Omschrijving" autocomplete="off" enterkeyhint="done">`;
-  return `<div class="pp-used-list">${[...groups.values()].sort((a, b) => a.description.localeCompare(b.description, 'nl')).map((g) => {
-    // maar één keer ingegeven: het aantal meteen op de lijn aanpassen, de lijn opzij vegen = wissen
-    const r = g.rows.length === 1 ? g.rows[0] : null;
-    if (r) {
-      const who = `<small class="muted">${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))} · <span title="${esc(r.who)}">${esc(initials(r.who))}</span></small>`;
-      const photos = (r.photos ?? []).map((p) => ` <button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('');
-      if (r.id && canEdit(r.date)) {
-        return `<div class="mat-swipe can-swipe pp-used-one" data-owner="${esc(r.owner)}" data-date="${esc(r.date)}" data-used-id="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
+  const line = (r) => {
+    const who = `<small class="muted"><span title="${esc(r.who)}">${esc(r.who)}</span></small>`;
+    const photos = (r.photos ?? []).map((p) => ` <button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('');
+    // wie die dag aan het project werkte (of het beheer): aantal en omschrijving aanpassen, opzij vegen = wissen
+    if (r.id && canEdit(r.date)) {
+      return `<div class="mat-swipe can-swipe pp-used-one" data-owner="${esc(r.owner)}" data-date="${esc(r.date)}" data-used-id="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
           <div class="swipe-row pp-used-single"><span class="pp-used-txt">${descInput(r)} ${who}${photos}</span><input class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" value="${r.qty ?? ''}" data-pp="used-qty" aria-label="Aantal"><span class="muted">${esc(r.unit ?? '')}</span></div></div>`;
-      }
-      return `<div class="pp-used-one"><div class="pp-used-single"><span>${esc(g.description)} ${who}${photos}</span><b>${fmtQty(Number(r.qty) || 0)}</b><span class="muted">${esc(r.unit ?? '')}</span></div></div>`;
     }
-    return `<details class="pp-used-row">
-      <summary><span>${esc(g.description)}</span><b>${String(Math.round(g.qty * 100) / 100).replace('.', ',')} ${esc(g.unit)}</b></summary>
-      <ul>${g.rows.sort((a, b) => b.date.localeCompare(a.date)).map((r) => {
-        const txt = `${esc(fmtDate(r.date, { day: 'numeric', month: 'short' }))} · <span title="${esc(r.who)}">${esc(initials(r.who))}</span>`;
-        const photos = (r.photos ?? []).map((p) => ` <button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('');
-        // wie die dag aan het project werkte: aantal aanpassen en opzij vegen = wissen
-        if (r.id && canEdit(r.date)) {
-          return `<li class="mat-swipe can-swipe pp-used-line" data-owner="${esc(r.owner)}" data-date="${esc(r.date)}" data-used-id="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
-            <div class="swipe-row pp-used-edit"><span class="pp-used-txt">${descInput(r)} <small class="muted">${txt}</small></span><input class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" value="${r.qty ?? ''}" data-pp="used-qty" aria-label="Aantal"><span class="muted">${esc(r.unit ?? '')}</span>${photos}</div></li>`;
-        }
-        return `<li>${txt} · ${esc(needLine(r))}${photos}</li>`;
-      }).join('')}</ul></details>`;
-  }).join('')}</div>`;
+    return `<div class="pp-used-one"><div class="pp-used-single"><span>${esc(r.description)} ${who}${photos}</span><b>${fmtQty(Number(r.qty) || 0)}</b><span class="muted">${esc(r.unit ?? '')}</span></div></div>`;
+  };
+  return `<div class="pp-used-list">${[...days.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([date, list]) =>
+    `<h4 class="pp-used-day">${esc(fmtDate(date, { weekday: 'long', day: 'numeric', month: 'short', year: date.slice(0, 4) === today().slice(0, 4) ? undefined : 'numeric' }))}</h4>`
+    + list.sort((a, b) => String(a.description ?? '').localeCompare(String(b.description ?? ''), 'nl')).map(line).join('')).join('')}</div>`;
 }
 
 // ---------- Acties (projectpagina én Dag) ----------
