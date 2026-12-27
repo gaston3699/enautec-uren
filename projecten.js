@@ -283,6 +283,8 @@ function usedHtml(rows, canEdit = () => false) {
     g.qty += Number(r.qty) || 0; g.rows.push(r);
   }
   const fmtQty = (q) => String(Math.round(q * 100) / 100).replace('.', ',');
+  // omschrijving: tik erop om ze aan te passen
+  const descInput = (r) => `<input class="pp-need-text pp-used-desc" data-pp="used-desc" value="${esc(r.description)}" aria-label="Omschrijving" autocomplete="off" enterkeyhint="done">`;
   return `<div class="pp-used-list">${[...groups.values()].sort((a, b) => a.description.localeCompare(b.description, 'nl')).map((g) => {
     // maar één keer ingegeven: het aantal meteen op de lijn aanpassen, de lijn opzij vegen = wissen
     const r = g.rows.length === 1 ? g.rows[0] : null;
@@ -291,7 +293,7 @@ function usedHtml(rows, canEdit = () => false) {
       const photos = (r.photos ?? []).map((p) => ` <button type="button" class="photo mini" data-photo="${esc(p.name)}" aria-label="Foto bekijken"></button>`).join('');
       if (r.id && canEdit(r.date)) {
         return `<div class="mat-swipe can-swipe pp-used-one" data-owner="${esc(r.owner)}" data-date="${esc(r.date)}" data-used-id="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
-          <div class="swipe-row pp-used-single"><span>${esc(g.description)} ${who}${photos}</span><input class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" value="${r.qty ?? ''}" data-pp="used-qty" aria-label="Aantal"><span class="muted">${esc(r.unit ?? '')}</span></div></div>`;
+          <div class="swipe-row pp-used-single"><span class="pp-used-txt">${descInput(r)} ${who}${photos}</span><input class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" value="${r.qty ?? ''}" data-pp="used-qty" aria-label="Aantal"><span class="muted">${esc(r.unit ?? '')}</span></div></div>`;
       }
       return `<div class="pp-used-one"><div class="pp-used-single"><span>${esc(g.description)} ${who}${photos}</span><b>${fmtQty(Number(r.qty) || 0)}</b><span class="muted">${esc(r.unit ?? '')}</span></div></div>`;
     }
@@ -303,7 +305,7 @@ function usedHtml(rows, canEdit = () => false) {
         // wie die dag aan het project werkte: aantal aanpassen en opzij vegen = wissen
         if (r.id && canEdit(r.date)) {
           return `<li class="mat-swipe can-swipe pp-used-line" data-owner="${esc(r.owner)}" data-date="${esc(r.date)}" data-used-id="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
-            <div class="swipe-row pp-used-edit"><span>${txt}</span><input class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" value="${r.qty ?? ''}" data-pp="used-qty" aria-label="Aantal"><span class="muted">${esc(r.unit ?? '')}</span>${photos}</div></li>`;
+            <div class="swipe-row pp-used-edit"><span class="pp-used-txt">${descInput(r)} <small class="muted">${txt}</small></span><input class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" value="${r.qty ?? ''}" data-pp="used-qty" aria-label="Aantal"><span class="muted">${esc(r.unit ?? '')}</span>${photos}</div></li>`;
         }
         return `<li>${txt} · ${esc(needLine(r))}${photos}</li>`;
       }).join('')}</ul></details>`;
@@ -323,8 +325,9 @@ export function wireProjectPanel(el, ctx, { redraw }) {
     const body = details.querySelector('.pp-used-body');
     if (!body || body.dataset.loaded) return;
     body.dataset.loaded = '1';
-    const mine = workedDays(ctx, me, body.dataset.pid);
-    body.innerHTML = usedHtml(await usedOf(ctx, body.dataset.pid), (date) => mine.has(date));
+    // het beheer mag alles aanpassen; een werknemer enkel het materiaal van de dagen dat hij aan het project werkte
+    const mine = adminMode ? null : workedDays(ctx, me, body.dataset.pid);
+    body.innerHTML = usedHtml(await usedOf(ctx, body.dataset.pid), (date) => !mine || mine.has(date));
     loadPhotos(ctx, body);
   };
   const onSubmit = async (e) => {
@@ -493,6 +496,15 @@ export function wireProjectPanel(el, ctx, { redraw }) {
       const li = t.closest('[data-used-id]');
       changeUsed(ctx, { owner: li.dataset.owner, date: li.dataset.date, id: li.dataset.usedId }, (list, id) => list.map((x) => (x.id === id ? { ...x, qty: t.value === '' ? null : Number(t.value) } : x)));
       toast('Aantal aangepast', 'ok');
+      return;
+    }
+    if (a === 'used-desc') {
+      const li = t.closest('[data-used-id]');
+      const v = t.value.trim();
+      if (!v) { toast('Vul een omschrijving in (of veeg de regel opzij om te wissen).', 'err'); return; }
+      // andere omschrijving = ander materiaal: de koppeling met het artikel uit de prijslijst valt weg
+      changeUsed(ctx, { owner: li.dataset.owner, date: li.dataset.date, id: li.dataset.usedId }, (list, id) => list.map((x) => (x.id === id && x.description !== v ? { ...x, description: v, articleId: null, code: null, supplier: null, catalogDesc: null } : x)));
+      toast('Omschrijving aangepast', 'ok');
       return;
     }
     if (a === 'need-desc') {

@@ -17,8 +17,19 @@ export class GoogleDrive {
     this.slot = slot;
     this.getToken = getToken;
     this.ids = new Map(); // pad van map → id
+    this.listed = new Map(); // pad van map → { at, files: Map(naam → { id, version }) }, van list()
     this.email = null;
   }
+
+  // Na list() kennen we van elk bestand in die map het id en de versie. Kort daarna hoeft readJson
+  // dan niet meer per bestand te zoeken: dat scheelt één vraag aan Google per bestand (bv. Te factureren).
+  static LIST_FRESH_MS = 30000;
+  _known(dirs, name) {
+    const l = this.listed.get(dirs.join('/'));
+    if (!l || Date.now() - l.at > GoogleDrive.LIST_FRESH_MS) return undefined; // niet gekend: zelf zoeken
+    return l.files.get(name) ?? null; // null = bestaat niet
+  }
+  _forget(dirs) { this.listed.delete(dirs.join('/')); }
 
   get account() { return this.email ? { name: 'Google Drive', username: this.email } : null; }
 
@@ -97,9 +108,12 @@ export class GoogleDrive {
   /** JSON-bestand lezen → { data, eTag } of null */
   async readJson(path, { knownTag = null } = {}) {
     const { dirs, name } = this.split(path);
-    const dir = await this.folderId(dirs, false);
-    if (!dir) return null;
-    const f = await this.find(name, dir, false);
+    let f = this._known(dirs, name);
+    if (f === undefined) {
+      const dir = await this.folderId(dirs, false);
+      if (!dir) return null;
+      f = await this.find(name, dir, false);
+    }
     if (!f) return null;
     // niets veranderd sinds de vorige keer: niet opnieuw downloaden
     if (knownTag && String(f.version) === knownTag) return { unchanged: true, eTag: String(f.version) };
@@ -111,6 +125,7 @@ export class GoogleDrive {
   /** JSON-bestand schrijven; met eTag enkel als het intussen niet gewijzigd werd */
   async writeJson(path, data, eTag) {
     const { dirs, name } = this.split(path);
+    this._forget(dirs);
     const dir = await this.folderId(dirs, true);
     const f = await this.find(name, dir, false);
     const body = JSON.stringify(data);
@@ -124,13 +139,22 @@ export class GoogleDrive {
     return { eTag: String(out.version) };
   }
 
-  /** Namen van de bestanden in een map */
+  /** Namen van de bestanden in een map (en meteen id en versie onthouden, voor readJson) */
   async list(folder) {
-    const dir = await this.folderId(folder.split('/').filter(Boolean), false);
+    const dirs = folder.split('/').filter(Boolean);
+    const at = Date.now();
+    const dir = await this.folderId(dirs, false);
     if (!dir) return [];
     const q = `'${dir}' in parents and trashed=false and mimeType!='${FOLDER}'`;
-    const res = await this.req(`${API}/files?q=${encodeURIComponent(q)}&fields=files(name)&pageSize=1000&spaces=drive`);
-    return (await this._json(res, 'map lezen')).files.map((x) => x.name);
+    const res = await this.req(`${API}/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(id,name,version)&orderBy=createdTime&pageSize=1000&spaces=drive`);
+    const d = await this._json(res, 'map lezen');
+    // meer dan 1000 bestanden: niet onthouden (dan zoekt readJson gewoon zelf)
+    if (!d.nextPageToken) {
+      const files = new Map();
+      for (const x of d.files) if (!files.has(x.name)) files.set(x.name, { id: x.id, version: x.version }); // oudste eerst, zoals find
+      this.listed.set(dirs.join('/'), { at, files });
+    }
+    return d.files.map((x) => x.name);
   }
 
   /** Bestand ophalen als Blob (bv. een foto), of null als het niet bestaat */
@@ -148,6 +172,7 @@ export class GoogleDrive {
   /** Bestand uploaden (bv. Excel-export); vervangt een bestaand bestand met dezelfde naam */
   async upload(path, blob, contentType) {
     const { dirs, name } = this.split(path);
+    this._forget(dirs);
     const dir = await this.folderId(dirs, true);
     const f = await this.find(name, dir, false);
     const out = f ? await this._update(f.id, blob, contentType) : await this._create(dir, name, blob, contentType);

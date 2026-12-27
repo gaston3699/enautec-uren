@@ -135,8 +135,27 @@ export function buildConcept(master, data, cfg, lists) {
 /** Sleutel van één stuk werk (om het soort werk ervan te onthouden) */
 export const segKey = (s) => `${s.date}|${s.employee}|${s.start}`;
 /** Gekozen soort werk toepassen op de uren; ook de urenlijst toont dan het nieuwe soort werk */
-export function applySegTypes(data, segTypes = {}) {
-  return { ...data, segs: data.segs.map((s) => (segTypes[segKey(s)] ? { ...s, workType: segTypes[segKey(s)] } : s)) };
+export function applySegTypes(data, segTypes = {}, segKinds = {}) {
+  return { ...data, segs: data.segs.map((s) => {
+    const k = segKey(s);
+    if (!segTypes[k] && !segKinds[k]) return s;
+    return { ...s, ...(segTypes[k] ? { workType: segTypes[k] } : {}), ...(segKinds[k] && WORK_KINDS.has(s.kind) ? { kind: segKinds[k] } : {}) };
+  }) };
+}
+/** Keuze in de keuzelijst van een uurregel: een soort werk, of ATELIER (= aanrekenen aan het ateliertarief) */
+export const ATELIER = '__atelier';
+/** Alle uren van een uurregel een andere keuze geven (soort werk of atelier). Past ov.segTypes en ov.segKinds aan. */
+export function setLineChoice(data, cfg, ov, lineKey, value) {
+  const types = { ...(ov.segTypes ?? {}) };
+  const kinds = { ...(ov.segKinds ?? {}) };
+  for (const s of applySegTypes(data, ov.segTypes, ov.segKinds).segs) {
+    if (!WORK_KINDS.has(s.kind) || hourKey(s, cfg) !== lineKey) continue;
+    const k = segKey(s);
+    if (value === ATELIER) { types[k] = ATELIER_TYPE; kinds[k] = 'atelier'; } else { types[k] = value; kinds[k] = 'werk'; }
+  }
+  ov.segTypes = types;
+  ov.segKinds = kinds;
+  return ov;
 }
 /** Alle uren van een uurregel een ander soort werk geven → nieuwe segTypes */
 export function setLineType(data, cfg, segTypes, lineKey, workType) {
@@ -144,15 +163,40 @@ export function setLineType(data, cfg, segTypes, lineKey, workType) {
   for (const s of applySegTypes(data, segTypes).segs) if (WORK_KINDS.has(s.kind) && hourKey(s, cfg) === lineKey) out[segKey(s)] = workType;
   return out;
 }
-/** Concept opbouwen en de eigen aanpassingen erop zetten. → { data, concept } */
+/**
+ * Concept opbouwen en de eigen aanpassingen erop zetten. → { data, concept }
+ * ov: segTypes (soort werk), hours/mats per regel (aanpassingen of removed), travel, km,
+ * extraHours [{ id, workType, label, qty, rate }] en extraMats [{ id, desc, unit, qty, net, margin, match }]: zelf toegevoegd.
+ * Een verwijderde uurregel staat ook niet meer op de urenlijst.
+ */
 export function composeConcept(master, data0, cfg, lists, ov = {}) {
-  const data = applySegTypes(data0, ov.segTypes);
+  const typed = applySegTypes(data0, ov.segTypes, ov.segKinds);
+  const removed = (group) => new Set(Object.entries(ov[group] ?? {}).filter(([, v]) => v?.removed).map(([k]) => k));
+  const goneH = removed('hours');
+  const goneM = removed('mats');
+  const data = { ...typed, segs: typed.segs.filter((s) => !(WORK_KINDS.has(s.kind) && goneH.has(hourKey(s, cfg)))) };
   const c = buildConcept(master, data, cfg, lists);
-  for (const l of c.hours) Object.assign(l, ov.hours?.[l.key] ?? {});
+  c.hours.push(...(ov.extraHours ?? []).map((x) => ({ key: `extra:${x.id}`, extra: true, workType: x.workType ?? null, label: x.label || workTypeName(master, x.workType) || 'Werkuren', qty: x.qty ?? null, rate: x.rate !== undefined ? x.rate : cfg.rates?.[x.workType] ?? null })));
+  c.mats = c.mats.filter((l) => !goneM.has(l.key));
+  c.mats.push(...(ov.extraMats ?? []).map((x) => ({ key: `extra:${x.id}`, extra: true, desc: x.desc ?? '', unit: x.unit ?? '', code: x.match?.code ?? '', supplier: x.match?.supplier ?? null, qty: x.qty ?? null, net: x.net ?? null, margin: x.margin ?? cfg.margin ?? 0, match: x.match ?? null })));
+  for (const l of c.hours) { const { removed: _r, ...o } = ov.hours?.[l.key] ?? {}; Object.assign(l, o); }
   Object.assign(c.travel, ov.travel ?? {});
   Object.assign(c.km, ov.km ?? {});
-  for (const l of c.mats) Object.assign(l, ov.mats?.[l.key] ?? {});
+  for (const l of c.mats) { const { removed: _r, ...o } = ov.mats?.[l.key] ?? {}; Object.assign(l, o); }
+  c.removed = goneH.size + goneM.size;
   return { data, concept: c };
+}
+/** Regel verwijderen: een eigen regel verdwijnt, een regel uit de uren of het materiaal wordt gemarkeerd */
+export function removeLine(ov, group, l) {
+  const id = l.key.slice(6);
+  if (l.extra) { const list = group === 'hours' ? 'extraHours' : 'extraMats'; ov[list] = (ov[list] ?? []).filter((x) => x.id !== id); delete ov[group]?.[l.key]; return ov; }
+  ov[group] = { ...(ov[group] ?? {}), [l.key]: { ...(ov[group]?.[l.key] ?? {}), removed: true } };
+  return ov;
+}
+/** Verwijderde regels terugzetten */
+export function restoreLines(ov) {
+  for (const g of ['hours', 'mats']) for (const [k, v] of Object.entries(ov[g] ?? {})) if (v?.removed) { const { removed: _r, ...o } = v; if (Object.keys(o).length) ov[g][k] = o; else delete ov[g][k]; }
+  return ov;
 }
 /** Toont het concept verplaatsing en km? Enkel als er verplaatsing of km is, of als je die zelf toevoegde. */
 export const showTravel = (c, ov = {}) => !!(ov.showTravel || c.travel.qty || c.km.qty);
@@ -421,41 +465,48 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
       ${overlap.length ? `<div class="notice">⚠ Er bestaat al een bijlage voor dit project die deze periode overlapt (${overlap.map((r) => `${esc(dLong(r.from))} – ${esc(dLong(r.to))}`).join('; ')}).</div>` : ''}
       ${!data.segs.length && !data.mats.length ? '<p class="warn-text">Geen bevestigde uren of materiaal voor dit project in deze periode.</p>' : ''}
       <h3>Uren</h3>
-      ${concept.hours.length ? `<table class="fb-table"><thead><tr><th>Soort werk</th><th class="num">Uren</th><th class="num">Tarief</th><th class="num">Bedrag</th></tr></thead><tbody>
-        ${concept.hours.map((l, i) => `<tr><td>${typeSelect(l, i)}</td><td class="num">${inp(`data-h="${i}" data-f="qty"`, l.qty)}</td><td class="num">${inp(`data-h="${i}" data-f="rate" class="${l.rate == null ? 'bad' : ''}"`, l.rate)}</td><td class="num">${eur(lineAmount(l.qty, l.rate))}</td></tr>`).join('')}
+      ${concept.hours.length ? `<table class="fb-table"><thead><tr><th>Soort werk</th><th class="num">Uren</th><th class="num">Tarief</th><th class="num">Bedrag</th><th></th></tr></thead><tbody>
+        ${concept.hours.map((l, i) => `<tr><td>${typeSelect(l, i)}${l.extra ? ' <small class="muted">zelf toegevoegd</small>' : ''}</td><td class="num">${inp(`data-h="${i}" data-f="qty"`, l.qty)}</td><td class="num">${inp(`data-h="${i}" data-f="rate" class="${l.rate == null ? 'bad' : ''}"`, l.rate)}</td><td class="num">${eur(lineAmount(l.qty, l.rate))}</td><td>${delBtn('h', i)}</td></tr>`).join('')}
         </tbody></table>` : '<p class="muted small">Geen werkuren.</p>'}
+      <p><button type="button" class="link small" data-act="add-hour">＋ Uurregel toevoegen</button></p>
       ${showTravel(concept, ov) ? `<h3>Verplaatsing</h3>
       <table class="fb-table"><tbody>
         <tr><td>Verplaatsing (u)</td><td class="num">${inp('data-t="travel" data-f="qty"', concept.travel.qty)}</td><td class="num">${inp(`data-t="travel" data-f="rate" class="${concept.travel.qty && concept.travel.rate == null ? 'bad' : ''}"`, concept.travel.rate)}</td><td class="num">${eur(lineAmount(concept.travel.qty, concept.travel.rate))}</td></tr>
         <tr><td>Kilometers</td><td class="num">${inp('data-t="km" data-f="qty"', concept.km.qty)}</td><td class="num">${inp(`data-t="km" data-f="rate" class="${concept.km.qty && concept.km.rate == null ? 'bad' : ''}"`, concept.km.rate)}</td><td class="num">${eur(lineAmount(concept.km.qty, concept.km.rate))}</td></tr>
       </tbody></table>` : `<p class="muted small">Geen verplaatsing of km in deze periode. <button type="button" class="link small" data-act="add-travel">＋ Verplaatsing of km toevoegen</button></p>`}
       <h3>Materiaal${info('Netto = prijslijst (of zelf ingevuld). De marge kan je hier per regel aanpassen voor deze factuur; met 📌 bewaar je ze als marge van dat artikel.')}</h3>
-      ${concept.mats.length ? `<div class="table-wrap"><table class="fb-table fb-mats"><thead><tr><th>Omschrijving</th><th class="num">Aantal</th><th class="num">Netto</th><th class="num">Marge %</th><th class="num">Prijs</th><th class="num">Bedrag</th></tr></thead><tbody>
-        ${concept.mats.map((l, i) => `<tr class="${l.net == null ? 'fb-bad' : ''}"><td><b>${esc(l.desc)}</b><br><small class="muted">${l.match ? `${esc(book.lists[l.match.supplier]?.name ?? l.match.supplier)} · ${esc(l.match.code)}${norm(l.match.desc) !== norm(l.desc) ? ` · ${esc(l.match.desc)}` : ''}` : 'geen prijs gevonden'}</small>
+      ${concept.mats.length ? `<div class="table-wrap"><table class="fb-table fb-mats"><thead><tr><th>Omschrijving</th><th class="num">Aantal</th><th class="num">Netto</th><th class="num">Marge %</th><th class="num">Prijs</th><th class="num">Bedrag</th><th></th></tr></thead><tbody>
+        ${concept.mats.map((l, i) => `<tr class="${l.net == null ? 'fb-bad' : ''}"><td>${l.extra ? `<input data-xd="${i}" value="${esc(l.desc)}" placeholder="Omschrijving" autocomplete="off" style="width:100%;text-align:left">` : `<b>${esc(l.desc)}</b>`}<br><small class="muted">${l.match ?`${esc(book.lists[l.match.supplier]?.name ?? l.match.supplier)} · ${esc(l.match.code)}${norm(l.match.desc) !== norm(l.desc) ? ` · ${esc(l.match.desc)}` : ''}` : 'geen prijs gevonden'}</small>
             <button type="button" class="link small" data-find="${i}">${l.match ? 'Ander artikel' : '🔍 Prijs zoeken'}</button>
             ${search === i ? `<div class="fb-search"><input type="search" placeholder="Zoek in de prijslijsten…" autocomplete="off" value="${esc(l.desc)}"><ul></ul></div>` : ''}</td>
           <td class="num" data-l="Aantal${l.unit ? ` (${esc(l.unit)})` : ''}">${inp(`data-m="${i}" data-f="qty"`, l.qty, '4.5em')} <small class="muted fb-unit">${esc(l.unit)}</small></td>
           <td class="num" data-l="Netto">${inp(`data-m="${i}" data-f="net"`, l.net, '5.5em')}</td>
           <td class="num" data-l="Marge %">${inp(`data-m="${i}" data-f="margin"`, l.margin, '4em')}${l.match && l.margin !== l.match.margin ? `<button type="button" class="link small" data-pin="${i}" title="Als marge van dit artikel bewaren">📌</button>` : ''}</td>
-          <td class="num" data-l="Prijs">${eur(matPrice(l))}</td><td class="num" data-l="Bedrag"><b>${eur(lineAmount(l.qty, matPrice(l)))}</b></td></tr>`).join('')}
+          <td class="num" data-l="Prijs">${eur(matPrice(l))}</td><td class="num" data-l="Bedrag"><b>${eur(lineAmount(l.qty, matPrice(l)))}</b></td><td>${delBtn('m', i)}</td></tr>`).join('')}
         </tbody></table></div>` : '<p class="muted small">Geen materiaal.</p>'}
+      <p><button type="button" class="link small" data-act="add-mat">＋ Materiaalregel toevoegen</button></p>
+      ${concept.removed ? `<p class="muted small">${concept.removed} regel${concept.removed === 1 ? '' : 's'} verwijderd uit dit concept. <button type="button" class="link small" data-act="restore">Terugzetten</button></p>` : ''}
       <div class="fb-totals">
         <div><span>Uren</span><b>${eur(t.hours)}</b></div><div><span>Verplaatsing en km</span><b>${eur(t.travel)}</b></div><div><span>Materiaal</span><b>${eur(t.material)}</b></div>
         <div class="fb-total"><span>Totaal excl. btw</span><b>${eur(t.total)}</b></div></div>
       ${missingRate.length || unpriced.length ? `<p class="warn-text small">Nog in te vullen: ${[missingRate.length ? `${missingRate.length} tarief/tarieven` : '', unpriced.length ? `${unpriced.length} materiaalprijs/-prijzen` : ''].filter(Boolean).join(' en ')} (rood).</p>` : ''}
-      <div class="row"><button type="button" class="primary" data-act="finish" ${data.segs.length || data.mats.length ? '' : 'disabled'}>Afronden en op OneDrive zetten</button><button type="button" class="secondary" data-act="preview">PDF bekijken</button>
+      <div class="row"><button type="button" class="primary" data-act="finish" ${data.segs.length || concept.hours.length || concept.mats.length ? '' : 'disabled'}>Afronden en op OneDrive zetten</button><button type="button" class="secondary" data-act="preview">PDF bekijken</button>
         <span style="flex:1"></span><button type="button" class="link danger small" data-act="drop">Concept wissen</button></div>
       <p class="muted small">📝 Concept bewaard: je kan het later verder afwerken bij <a href="#beheer/tefactureren">Te factureren</a>. Nieuwe bevestigde dagen tot vandaag komen er dan vanzelf bij.</p>
       <div id="fbOut"></div></section>`;
     wire();
   };
   // soort werk per uurregel: andere keuze = alle uren van die regel krijgen dat soort werk (ook in de urenlijst)
+  const delBtn = (g, i) => `<button type="button" class="link danger small" data-del="${g}${i}" title="Regel verwijderen" aria-label="Regel verwijderen">✕</button>`;
+  const newId = () => Math.random().toString(36).slice(2, 10);
   const typeSelect = (l, i) => {
     const types = workTypesOf(m);
-    const cur = l.key === 'atelier' ? ATELIER_TYPE : l.key.slice(5);
-    const known = types.some((w) => w.id === cur);
-    return `${l.key === 'atelier' ? '<small class="muted">Atelier · </small>' : ''}<select class="fb-type" data-type="${i}" data-native aria-label="Soort werk">
-      ${known ? '' : `<option value="${esc(cur)}" selected>${esc(l.label)}</option>`}${types.map((w) => `<option value="${esc(w.id)}" ${w.id === cur ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>`;
+    const cur = l.extra ? l.workType ?? '' : l.key === 'atelier' ? ATELIER : l.key.slice(5);
+    const known = cur === ATELIER || types.some((w) => w.id === cur);
+    // Atelier = aanrekenen aan het ateliertarief; kies een soort werk om het als gewoon werk aan te rekenen
+    const atelierOpt = !l.extra && book.cfg.atelier != null ? `<option value="${ATELIER}" ${cur === ATELIER ? 'selected' : ''}>Atelier</option>` : '';
+    return `<select class="fb-type" data-type="${i}" data-native aria-label="Soort werk">
+      ${known ? '' : `<option value="${esc(cur)}" selected>${esc(l.label)}</option>`}${atelierOpt}${types.map((w) => `<option value="${esc(w.id)}" ${w.id === cur ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>`;
   };
 
   const wire = () => {
@@ -472,13 +523,46 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
     });
     box.querySelectorAll('select[data-type]').forEach((s) => s.onchange = () => {
       const l = concept.hours[Number(s.dataset.type)];
-      ov.segTypes = setLineType(data0, book.cfg, ov.segTypes ?? {}, l.key, s.value);
+      if (l.extra) {
+        // eigen uurregel: enkel die regel, met het tarief van het nieuwe soort werk
+        ov.extraHours = (ov.extraHours ?? []).map((x) => (`extra:${x.id}` === l.key ? { ...x, workType: s.value, label: null } : x));
+        if (ov.hours?.[l.key]) delete ov.hours[l.key].rate;
+        compose(); draw(); saveSoon();
+        return;
+      }
+      setLineChoice(data0, book.cfg, ov, l.key, s.value);
       // aangepaste uren of tarief van die regel horen niet meer bij het nieuwe soort werk
-      if (ov.hours) { delete ov.hours[l.key]; delete ov.hours[`type:${s.value}`]; }
+      if (ov.hours) { delete ov.hours[l.key]; delete ov.hours[s.value === ATELIER ? 'atelier' : `type:${s.value}`]; }
       compose(); draw(); saveSoon();
       toast('Soort werk aangepast, ook in de urenlijst', 'ok');
     });
     box.querySelector('[data-act=add-travel]')?.addEventListener('click', () => { ov.showTravel = true; draw(); saveSoon(); });
+    // regels verwijderen en toevoegen
+    box.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => {
+      const g = b.dataset.del[0] === 'h' ? 'hours' : 'mats';
+      const l = concept[g][Number(b.dataset.del.slice(1))];
+      removeLine(ov, g, l);
+      if (search != null) search = null;
+      compose(); draw(); saveSoon();
+      toast(l.extra ? 'Regel verwijderd' : g === 'hours' ? 'Regel verwijderd, ook van de urenlijst' : 'Regel verwijderd', 'ok');
+    });
+    box.querySelector('[data-act=restore]')?.addEventListener('click', () => { restoreLines(ov); compose(); draw(); saveSoon(); });
+    box.querySelector('[data-act=add-hour]').onclick = () => {
+      const wt = workTypesOf(m)[0]?.id ?? null;
+      ov.extraHours = [...(ov.extraHours ?? []), { id: newId(), workType: wt }];
+      compose(); draw(); saveSoon();
+      box.querySelectorAll('input[data-h][data-f=qty]')[concept.hours.length - 1]?.focus();
+    };
+    box.querySelector('[data-act=add-mat]').onclick = () => {
+      ov.extraMats = [...(ov.extraMats ?? []), { id: newId(), desc: '' }];
+      compose(); draw(); saveSoon();
+      box.querySelector(`input[data-xd="${concept.mats.length - 1}"]`)?.focus();
+    };
+    box.querySelectorAll('input[data-xd]').forEach((el) => el.onchange = () => {
+      const l = concept.mats[Number(el.dataset.xd)];
+      ov.extraMats = (ov.extraMats ?? []).map((x) => (`extra:${x.id}` === l.key ? { ...x, desc: el.value.trim() } : x));
+      compose(); draw(); saveSoon();
+    });
     box.querySelector('[data-act=drop]').onclick = async () => {
       if (!(await confirmDialog({ title: 'Concept wissen?', text: 'Je aanpassingen in dit concept gaan verloren. De uren en het materiaal zelf blijven.', ok: 'Wissen', cancel: 'Annuleren' }))) return;
       clearTimeout(saveT);
@@ -504,7 +588,11 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
           Object.assign(l, { match: x, net: x.net, margin: x.margin });
           saveSoon();
           // onthouden: deze omschrijving hoort voortaan bij dit artikel
-          try { await book.change((c) => { c.aliases = { ...(c.aliases ?? {}), [l.key]: { supplier: x.supplier, code: x.code } }; }); } catch (e) { toast(e.message, 'err'); }
+          if (l.extra) {
+            // eigen regel: omschrijving en eenheid van het artikel overnemen als die nog leeg zijn
+            ov.extraMats = (ov.extraMats ?? []).map((y) => (`extra:${y.id}` === l.key ? { ...y, desc: y.desc || x.desc || x.code, unit: y.unit || x.unit || '' } : y));
+            compose();
+          } else try { await book.change((c) => { c.aliases = { ...(c.aliases ?? {}), [l.key]: { supplier: x.supplier, code: x.code } }; }); } catch (e) { toast(e.message, 'err'); }
           search = null;
           draw();
         });
@@ -605,7 +693,8 @@ export async function toInvoiceView(view, ctx, { loadRegs }) {
       <span class="muted small">${r.hours ? `${nl(r.hours)} u` : 'geen uren'}${r.mats ? ` · ${r.mats} materiaalregel${r.mats === 1 ? '' : 's'}` : ''} · sinds ${esc(d(r.since))}${r.lastTo ? ` · vorige bijlage tot ${esc(d(r.lastTo))}` : ' · nog nooit gefactureerd'}${r.open ? ` · <span class="warn-text">${r.open} dag(en) nog niet bevestigd</span>` : ''}${dr2 ? ` · concept bewaard ${esc(d(new Date(dr2.updated).toISOString().slice(0, 10)))}` : ''}</span>
       <a class="btn ${dr2 ? 'primary' : 'secondary'} small" href="#beheer/bijlage" data-ti="${i}">${dr2 ? 'Concept afwerken' : 'Bijlage maken'}</a></li>`; }).join('')}</ul>`
       : '<p class="ok-text">✔ Alles is gefactureerd.</p>'}</section>`;
-  view.querySelectorAll('[data-ti]').forEach((a) => a.onclick = () => { const r = rows[Number(a.dataset.ti)]; presetInvoice(r.project.id, r.start); });
+  // nog nooit gefactureerd: vanaf de eerste dag met uren of materiaal (minder maanden op te halen)
+  view.querySelectorAll('[data-ti]').forEach((a) => a.onclick = () => { const r = rows[Number(a.dataset.ti)]; presetInvoice(r.project.id, r.lastTo ? r.start : r.since ?? r.start); });
 }
 
 // ---------- Nacalculatie (projecten op offerte) ----------
