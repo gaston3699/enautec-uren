@@ -175,6 +175,31 @@ export function applyEdits(items = [], supplier, edits = {}) {
   return out;
 }
 
+// Kabels (op lengte) en kabelgoten: per meter. Toebehoren ervan (wartel, schoen, bocht, …) en kant-en-klare
+// snoeren (patch-, verlengkabel, met stekker) zijn stuks.
+const CABLE = /\b(li-?y?c?y|li-?yy|xgb|xvb|exvb|eaxvb|xfvb|vob|vvb|svv|ymvk|vd|nyy|h0[57][a-z0-9-]*|utp|ftp|f\/?utp|s\/?ftp|stp|sftp|cat ?[5-8][ae]?|coax|rg ?\d+)\b|kabel\b|kabels\b|draad\b|goot\b|goten\b|kabelbaan|kabelladder/i;
+const PIECE = /eind(stuk|kap|plaat)|bocht|hoek|koppel|verbind|t-stuk|kruis|steun|beugel|ophang|schoen|klem|wartel|binder|mof\b|moffen|doorvoer|stekker|connector|plug|jack|tang|schaar|stripper|label|marker|zadel|clip|patch|verleng|haspel\b|tester|doos|dozen|aansluit|reductie|afsluit|lasdop|wago/i;
+/** Eenheid van een Cebeo-artikel: "m" voor kabels en kabelgoten, anders "st" */
+export const cebeoUnit = (desc) => (CABLE.test(desc ?? '') && !PIECE.test(desc ?? '') ? 'm' : 'st');
+
+/**
+ * Eenheden van een Cebeo-lijst gelijk trekken (st, of m voor kabels en kabelgoten).
+ * Een zelf aangepaste eenheid (cfg.edits) blijft. Andere leveranciers: ongewijzigd.
+ * → { items, changed }
+ */
+export function applyUnits(items = [], supplier, edits = {}) {
+  if (supplier !== 'cebeo') return { items, changed: 0 };
+  let changed = 0;
+  const out = items.map((x) => {
+    if (edits?.[priceKey(supplier, x[0])]?.unit != null) return x;
+    const u = cebeoUnit(x[1]);
+    if (x[2] === u) return x;
+    changed++;
+    const y = [...x]; y[2] = u; return y;
+  });
+  return { items: out, changed };
+}
+
 /**
  * Actuele Cebeo-prijzen (webservice) in een lijst zetten: enkel de aankoopprijs verandert,
  * omschrijving en eenheid blijven zoals ze waren. Artikels zonder antwoord blijven ongewijzigd.
@@ -620,6 +645,18 @@ export async function pricesView(view, ctx) {
     }
   };
   draw();
+
+  // eenmalig: een Cebeo-lijst van vroeger krijgt de vaste eenheden (st, of m voor kabels en kabelgoten)
+  const cb = book.lists.cebeo;
+  if (cb?.items?.length && applyUnits(cb.items, 'cebeo', book.cfg.edits).changed) {
+    try {
+      let n = 0;
+      await book.changeList('cebeo', supName('cebeo'), (l) => { const r = applyUnits(l.items, 'cebeo', book.cfg.edits); l.items = r.items; n = r.changed; });
+      draw();
+      toast(`Eenheid aangepast bij ${n.toLocaleString('nl-BE')} Cebeo-artikel(s): st, of m voor kabels en kabelgoten`, 'ok');
+      await publish('cebeo');
+    } catch (e) { toast(`Eenheden niet aangepast: ${e.message}`, 'err'); }
+  }
 }
 
 /**
@@ -862,7 +899,7 @@ async function importFlow(box, book, file, supplierId, supplierName, done) {
         if (replace && diff.kept && !(await confirmDialog({ title: 'Lijst vervangen?', text: `${diff.kept.toLocaleString('nl-BE')} artikel(s) die niet in ${file.name} staan, verdwijnen uit ${name}. Werknemers vinden ze dan ook niet meer.`, ok: 'Vervangen', cancel: 'Annuleren' }))) {
           e.target.disabled = false; e.target.textContent = 'Bewaren'; return;
         }
-        const saved2 = await book.changeList(id, name, (l) => { l.items = applyEdits(replace ? items : mergeItems(l.items, items), id, book.cfg.edits); l.file = file.name; l.importedAt = Date.now(); });
+        const saved2 = await book.changeList(id, name, (l) => { l.items = applyUnits(applyEdits(replace ? items : mergeItems(l.items, items), id, book.cfg.edits), id, book.cfg.edits).items; l.file = file.name; l.importedAt = Date.now(); });
         // naam, korting en andere instellingen van de leverancier behouden
         await book.change((c) => { c.suppliers[id] = { ...(c.suppliers[id] ?? {}), name, deleted: false, ...(d !== undefined ? { discount: d } : {}), map: { ...map, headerSig: header.join('|') }, importedAt: Date.now(), file: file.name, count: saved2.items.length }; });
         toast(`Prijslijst ${name} bijgewerkt (${items.length} artikels)`, 'ok');
