@@ -1,5 +1,5 @@
 // Factuurbijlage voor projecten in regie: uren per soort werk, verplaatsing, km en materiaal met prijzen.
-// Concept → nakijken en aanpassen → afronden: PDF-bijlage (met prijzen) en urenlijst (zonder prijzen)
+// Concept → nakijken en aanpassen → afronden: PDF-bijlage (met prijzen), urenlijst en materiaallijst (zonder prijzen)
 // naar OneDrive in <map facturen>/<jaar>/Q<kwartaal> volgens de factuurdatum. Enkel voor het beheer.
 import { esc, info, toast, alive, projectLabel, suggestOn } from './ui.js';
 import { parseNeedLine } from './needs.js';
@@ -380,6 +380,21 @@ export async function hoursPdf({ cfg, master, data, customer, project, from, to 
   return doc.output('blob');
 }
 
+/** Regels van de materiaallijst: het materiaal zoals in het concept (met je aanpassingen), zonder prijzen */
+export const materialRows = (concept) => concept.mats.filter((l) => l.qty).map((l) => [l.desc, numPdf(l.qty, l.qty % 1 ? 2 : 0), l.unit ?? '']);
+
+/** Materiaallijst zonder prijzen: enkel het gebruikte materiaal */
+export async function materialPdf({ cfg, concept, customer, project, from, to }) {
+  const jsPDF = await loadPdf();
+  const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+  const y = await pdfHead(doc, cfg, 'Materiaallijst', [`Klant: ${customer?.name ?? '—'}`, `Project: ${project}`, `Periode: ${dLong(from)} tot ${dLong(to)}`]);
+  doc.autoTable({ startY: y, head: [['Materiaal', 'Aantal', 'Eenheid']], body: materialRows(concept),
+    theme: 'striped', styles: { fontSize: 9, cellPadding: 1.6 }, headStyles: { fillColor: [17, 17, 17] },
+    columnStyles: { 1: { cellWidth: 26 }, 2: { cellWidth: 26 } }, margin: { left: 14, right: 14 },
+    didParseCell: (c) => { if (c.column.index === 1) c.cell.styles.halign = 'right'; } });
+  return doc.output('blob');
+}
+
 // ---------- Scherm: Facturatie → Factuurbijlage ----------
 const eur = (n) => (n == null ? '—' : new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' }).format(n));
 const nl = (v) => (v == null ? '' : String(v).replace('.', ','));
@@ -428,7 +443,7 @@ export async function invoiceView(view, ctx, { loadRegs }) {
   }
   const opt = (p) => `<option value="${esc(p.id)}" ${p.id === form.pid ? 'selected' : ''}>${esc(projectLabel(p, m))}</option>`;
 
-  view.innerHTML = `<section class="card"><h2>Factuurbijlage maken${info('Voor projecten in regie. Enkel bevestigde dagen. Je ziet eerst een concept dat je kan aanpassen; het concept wordt bewaard, zodat je het later kan afwerken (bij Te factureren). Pas bij Afronden komen de bijlage en de urenlijst op OneDrive.')}</h2>
+  view.innerHTML = `<section class="card"><h2>Factuurbijlage maken${info('Voor projecten in regie. Enkel bevestigde dagen. Je ziet eerst een concept dat je kan aanpassen; het concept wordt bewaard, zodat je het later kan afwerken (bij Te factureren). Pas bij Afronden komen de bijlage, de urenlijst en de materiaallijst op OneDrive.')}</h2>
     <form class="form-grid" id="fbForm">
       <label style="grid-column:1/-1"><span>Project</span><select name="pid" required><option value="">— kies een project —</option>${running.map(opt).join('')}${done.length ? `<optgroup label="Afgerond">${done.map(opt).join('')}</optgroup>` : ''}</select></label>
       <label><span>Van</span><input type="date" name="from" value="${form.from}" required></label>
@@ -698,27 +713,30 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
     const missing = concept.mats.filter((l) => l.qty && l.net == null).length + [...concept.hours, concept.travel, concept.km].filter((l) => l.qty && l.rate == null).length;
     if (finish && missing && !(await confirmDialog({ title: 'Nog niet alles ingevuld', text: `${missing} regel(s) zonder prijs of tarief tellen als € 0. Toch afronden?`, ok: 'Toch afronden', cancel: 'Terug' }))) return;
     const t = totals(concept);
-    if (finish && !(await confirmDialog({ title: 'Factuurbijlage afronden?', text: `${pname}: totaal ${eur(t.total)} excl. btw. De bijlage en de urenlijst komen op OneDrive in ${invoiceFolder(folders.facturen, fm.date)}.`, ok: 'Afronden', cancel: 'Annuleren' }))) return;
+    if (finish && !(await confirmDialog({ title: 'Factuurbijlage afronden?', text: `${pname}: totaal ${eur(t.total)} excl. btw. De bijlage${materialRows(concept).length ? ', de urenlijst en de materiaallijst' : ' en de urenlijst'} komen op OneDrive in ${invoiceFolder(folders.facturen, fm.date)}.`, ok: 'Afronden', cancel: 'Annuleren' }))) return;
     out.innerHTML = '<p class="muted">PDF maken…</p>';
     try {
       const base = { cfg: book.cfg, customer, project: pname, from: fm.from, to: fm.to };
       const bijlage = await invoicePdf({ ...base, concept, date: fm.date });
       const uren = await hoursPdf({ ...base, master: ctx.master(), data });
+      // materiaallijst: enkel als er materiaal is
+      const materiaal = materialRows(concept).length ? await materialPdf({ ...base, concept }) : null;
       const tag = `${safeName(customer?.name ?? 'Zonder klant')} - ${safeName(p?.code ? `${p.code} ${p.name}` : p?.name)} - ${fm.date}`;
-      const names = { bijlage: `Factuurbijlage ${tag}.pdf`, uren: `Urenlijst ${tag}.pdf` };
+      const names = { bijlage: `Factuurbijlage ${tag}.pdf`, uren: `Urenlijst ${tag}.pdf`, materiaal: `Materiaallijst ${tag}.pdf` };
       if (!finish) {
         const url = URL.createObjectURL(bijlage);
         const url2 = URL.createObjectURL(uren);
-        out.innerHTML = `<p><a href="${url}" target="_blank" rel="noopener" download="${esc(names.bijlage)}">📄 Factuurbijlage (voorbeeld)</a> · <a href="${url2}" target="_blank" rel="noopener" download="${esc(names.uren)}">🕒 Urenlijst (voorbeeld)</a></p>`;
+        out.innerHTML = `<p><a href="${url}" target="_blank" rel="noopener" download="${esc(names.bijlage)}">📄 Factuurbijlage (voorbeeld)</a> · <a href="${url2}" target="_blank" rel="noopener" download="${esc(names.uren)}">🕒 Urenlijst (voorbeeld)</a>${materiaal ? ` · <a href="${URL.createObjectURL(materiaal)}" target="_blank" rel="noopener" download="${esc(names.materiaal)}">📦 Materiaallijst (voorbeeld)</a>` : ''}</p>`;
         return;
       }
       out.innerHTML = '<p class="muted">Op OneDrive zetten…</p>';
       const folder = invoiceFolder(folders.facturen, fm.date);
       const r1 = await drive.upload(`${folder}/${names.bijlage}`, bijlage, 'application/pdf');
       const r2 = await drive.upload(`${folder}/${names.uren}`, uren, 'application/pdf');
+      const r3 = materiaal ? await drive.upload(`${folder}/${names.materiaal}`, materiaal, 'application/pdf') : null;
       await addToRegister(drive, folders, {
         id: `${fm.pid}|${fm.from}|${fm.to}|${Date.now()}`, projectId: fm.pid, project: pname, customer: customer?.name ?? '', from: fm.from, to: fm.to, date: fm.date,
-        total: t.total, hours: t.hours, travel: t.travel, material: t.material, files: [`${folder}/${names.bijlage}`, `${folder}/${names.uren}`], at: Date.now(), by: ctx.me?.()?.username ?? 'beheer',
+        total: t.total, hours: t.hours, travel: t.travel, material: t.material, files: [`${folder}/${names.bijlage}`, `${folder}/${names.uren}`, ...(materiaal ? [`${folder}/${names.materiaal}`] : [])], at: Date.now(), by: ctx.me?.()?.username ?? 'beheer',
       });
       invMemo = null;
       // afgerond: het concept is niet meer nodig
@@ -727,7 +745,8 @@ function conceptView(box, { ctx, book, drive, folders, data0, draft, save, remov
       toast('Factuurbijlage afgerond', 'ok');
       box.innerHTML = `<section class="card"><p class="ok-text">✔ Bewaard op OneDrive in <b>${esc(folder)}</b>:</p>
         <ul><li>${r1?.webUrl ? `<a href="${esc(r1.webUrl)}" target="_blank" rel="noopener">${esc(names.bijlage)}</a>` : esc(names.bijlage)}</li>
-        <li>${r2?.webUrl ? `<a href="${esc(r2.webUrl)}" target="_blank" rel="noopener">${esc(names.uren)}</a>` : esc(names.uren)}</li></ul>
+        <li>${r2?.webUrl ? `<a href="${esc(r2.webUrl)}" target="_blank" rel="noopener">${esc(names.uren)}</a>` : esc(names.uren)}</li>
+        ${materiaal ? `<li>${r3?.webUrl ? `<a href="${esc(r3.webUrl)}" target="_blank" rel="noopener">${esc(names.materiaal)}</a>` : esc(names.materiaal)}</li>` : ''}</ul>
         <p>Totaal excl. btw: <b>${eur(t.total)}</b>. Neem dit bedrag over in Furoo en voeg de bijlage toe.</p>
         <p class="muted small">Een volgende bijlage voor dit project begint vanaf ${esc(dLong(shiftDate(fm.to, 1)))}.</p>
         <button type="button" class="secondary" data-act="again">Nieuwe bijlage</button></section>`;
