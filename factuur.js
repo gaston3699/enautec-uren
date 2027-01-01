@@ -1,7 +1,7 @@
 // Factuurbijlage voor projecten in regie: uren per soort werk, verplaatsing, km en materiaal met prijzen.
-// Concept → nakijken en aanpassen → afronden: PDF-bijlage (met prijzen), urenlijst en materiaallijst (zonder prijzen)
+// Concept → nakijken en aanpassen → afronden: PDF-bijlage en materiaallijst (met prijzen) en urenlijst (zonder prijzen)
 // naar OneDrive in <map facturen>/<jaar>/Q<kwartaal> volgens de factuurdatum. Enkel voor het beheer.
-import { esc, info, toast, alive, projectLabel, suggestOn } from './ui.js';
+import { esc, info, toast, alive, projectLabel, suggestOn, unitOr } from './ui.js';
 import { parseNeedLine } from './needs.js';
 import { today, localTime, fmtDate, isDate, datesBetween, shiftDate } from './time.js';
 import { workTypeName, workTypesOf, isDone } from './projects.js';
@@ -130,7 +130,8 @@ export function buildConcept(master, data, cfg, lists) {
   const { travel, km } = travelLines(data.segs, cfg);
   const mats = matGroups(master, data.mats).map((g) => {
     const match = findPrice(cfg, lists, g);
-    return { ...g, match, net: match?.net ?? null, margin: match ? match.margin : cfg.margin ?? 0 };
+    // eenheid: zoals ingegeven, anders die van het gekoppelde artikel, anders st
+    return { ...g, rawUnit: g.unit, unit: unitOr(g.unit, match?.unit), match, net: match?.net ?? null, margin: match ? match.margin : cfg.margin ?? 0 };
   });
   return { hours: hourLines(master, data.segs, cfg), travel, km, mats };
 }
@@ -199,7 +200,8 @@ export function composeConcept(master, data0, cfg, lists, ov = {}) {
   for (const l of c.hours) apply(l, ov.hours?.[l.key]);
   Object.assign(c.travel, ov.travel ?? {});
   Object.assign(c.km, ov.km ?? {});
-  for (const l of c.mats) apply(l, ov.mats?.[l.key]);
+  // nooit zonder eenheid; een zelf gekozen artikel kan een andere eenheid geven dan het gevonden artikel
+  for (const l of c.mats) { apply(l, ov.mats?.[l.key]); l.unit = unitOr(l.rawUnit ?? l.unit, l.match?.unit); }
   c.removed = goneH.size + goneM.size;
   return { data, concept: c };
 }
@@ -316,7 +318,7 @@ export async function logoPng() {
   } catch { return null; }
 }
 // jsPDF kent geen smalle spaties: gewone spaties gebruiken
-const eurPdf = (n) => new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' }).format(n ?? 0).replace(/[  ]/g, ' ');
+const eurPdf = (n) => new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' }).format(n ?? 0).replace(/[\u00a0\u202f]/g, ' ');
 const numPdf = (n, d = 2) => Number(n ?? 0).toLocaleString('nl-BE', { minimumFractionDigits: d, maximumFractionDigits: d });
 const dLong = (d) => fmtDate(d, { day: 'numeric', month: 'long', year: 'numeric' });
 
@@ -380,18 +382,20 @@ export async function hoursPdf({ cfg, master, data, customer, project, from, to 
   return doc.output('blob');
 }
 
-/** Regels van de materiaallijst: het materiaal zoals in het concept (met je aanpassingen), zonder prijzen */
-export const materialRows = (concept) => concept.mats.filter((l) => l.qty).map((l) => [l.desc, numPdf(l.qty, l.qty % 1 ? 2 : 0), l.unit ?? '']);
+/** Regels van de materiaallijst: het materiaal zoals in het concept (met je aanpassingen), met verkoopprijs en bedrag (— = nog geen prijs) */
+export const materialRows = (concept) => concept.mats.filter((l) => l.qty).map((l) => [l.desc, numPdf(l.qty, l.qty % 1 ? 2 : 0), unitOr(l.unit),
+  ...(l.net == null ? ['—', '—'] : [eurPdf(matPrice(l)), eurPdf(lineAmount(l.qty, matPrice(l)))])]);
 
-/** Materiaallijst zonder prijzen: enkel het gebruikte materiaal */
+/** Materiaallijst: enkel het gebruikte materiaal, met prijzen en het totaal (excl. btw), zoals op de factuurbijlage */
 export async function materialPdf({ cfg, concept, customer, project, from, to }) {
   const jsPDF = await loadPdf();
   const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
   const y = await pdfHead(doc, cfg, 'Materiaallijst', [`Klant: ${customer?.name ?? '—'}`, `Project: ${project}`, `Periode: ${dLong(from)} tot ${dLong(to)}`]);
-  doc.autoTable({ startY: y, head: [['Materiaal', 'Aantal', 'Eenheid']], body: materialRows(concept),
-    theme: 'striped', styles: { fontSize: 9, cellPadding: 1.6 }, headStyles: { fillColor: [17, 17, 17] },
-    columnStyles: { 1: { cellWidth: 26 }, 2: { cellWidth: 26 } }, margin: { left: 14, right: 14 },
-    didParseCell: (c) => { if (c.column.index === 1) c.cell.styles.halign = 'right'; } });
+  doc.autoTable({ startY: y, head: [['Materiaal', 'Aantal', 'Eenheid', 'Eenheidsprijs', 'Bedrag']], body: materialRows(concept),
+    foot: [['Totaal materiaal excl. btw', '', '', '', eurPdf(totals(concept).material)]], showFoot: 'lastPage',
+    theme: 'striped', styles: { fontSize: 9, cellPadding: 1.6 }, headStyles: { fillColor: [17, 17, 17] }, footStyles: { fillColor: [235, 235, 235], textColor: 0, fontStyle: 'bold' },
+    columnStyles: { 1: { cellWidth: 20 }, 2: { cellWidth: 20 }, 3: { cellWidth: 28 }, 4: { cellWidth: 28 } }, margin: { left: 14, right: 14 },
+    didParseCell: (c) => { if ([1, 3, 4].includes(c.column.index)) c.cell.styles.halign = 'right'; } });
   return doc.output('blob');
 }
 

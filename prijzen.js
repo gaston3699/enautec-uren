@@ -1,7 +1,7 @@
 // Tarieven, prijslijsten (Cebeo, ATS, eigen artikels) en marges. Enkel voor het beheer (Facturatie).
 // Alles staat op de OneDrive van het bedrijf, in de map "prijzen" (Instellingen → OneDrive-mappen),
 // via de server met beheerrecht. Prijzen komen nooit in de stamgegevens of op de toestellen van werknemers.
-import { esc, info, toast, dropFile, queryWords, hasWords } from './ui.js';
+import { esc, info, toast, dropFile, queryWords, hasWords, unitOr } from './ui.js';
 import { confirmDialog } from './update.js';
 import { readTable } from './xlsx.js';
 import { workTypesOf, workTypeNoProject } from './projects.js';
@@ -209,7 +209,7 @@ export function applyNetPrices(items = [], prices = []) {
   return items.map((x) => (by.has(String(x[0])) ? withNet(x, by.get(String(x[0]))) : x));
 }
 
-const hitOf = (supplier, x, cfg) => ({ supplier, code: x[0], desc: x[1], unit: x[2], brand: x[5] || '', ref: x[6] || '', ...priceOf(cfg ?? {}, supplier, x) });
+const hitOf = (supplier, x, cfg) => ({ supplier, code: x[0], desc: x[1], unit: unitOr(x[2]), brand: x[5] || '', ref: x[6] || '', ...priceOf(cfg ?? {}, supplier, x) });
 
 /** Alle artikels van één leverancier (gefilterd op woorden), met prijzen; voor "Alles tonen" */
 export function listItems(lists, supplier, q = '', cfg = null) {
@@ -405,7 +405,7 @@ export async function syncCatalog(ctx, book, id) {
   if (!ctx.catalogPut) return;
   const list = await book.list(id);
   // [code, omschrijving, eenheid, merk, productref]: zonder prijzen
-  const items = (list?.items ?? []).map((x) => (x[5] || x[6] ? [x[0], x[1], x[2], x[5] || '', x[6] || ''] : [x[0], x[1], x[2]]));
+  const items = (list?.items ?? []).map((x) => (x[5] || x[6] ? [x[0], x[1], unitOr(x[2]), x[5] || '', x[6] || ''] : [x[0], x[1], unitOr(x[2])]));
   const name = book.cfg.suppliers?.[id]?.name || list?.name || id;
   if (!items.length) { await ctx.catalogDelete(id); return; }
   for (let i = 0; i < items.length; i += 2000) {

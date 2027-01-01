@@ -2,7 +2,7 @@
 // Een project openklappen toont alles samen: materiaal nodig, ToDo's en (ingeklapt) materiaal gebruikt.
 // Dezelfde stukken staan ook op de projectkaart van Dag (zie day.js → needCardsHtml).
 import { PATHS, EMPTY_MASTER } from './store.js';
-import { esc, uid, alive, projectLabel, toast, initials, fold, wireSwipe, suggestOn, queryWords, hasWords, plain, byName } from './ui.js';
+import { esc, uid, alive, projectLabel, toast, initials, fold, wireSwipe, suggestOn, queryWords, hasWords, plain, byName, unitOr } from './ui.js';
 import { fmtDate, localDate, today } from './time.js';
 import { shiftMonth } from './periods.js';
 import { newProjectDialog, needsConfirm, editProjectDialog, isDone, isStanding, STANDING_NAME } from './projects.js';
@@ -287,9 +287,9 @@ function usedHtml(rows, canEdit = () => false) {
     // wie die dag aan het project werkte (of het beheer): aantal en omschrijving aanpassen, opzij vegen = wissen
     if (r.id && canEdit(r.date)) {
       return `<div class="mat-swipe can-swipe pp-used-one" data-owner="${esc(r.owner)}" data-date="${esc(r.date)}" data-used-id="${esc(r.id)}"><span class="mat-del-bg" aria-hidden="true"><span>Wissen</span><span>Wissen</span></span>
-          <div class="swipe-row pp-used-single"><span class="pp-used-txt">${descInput(r)} ${who}${photos}</span><input class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" value="${r.qty ?? ''}" data-pp="used-qty" aria-label="Aantal"><span class="muted">${esc(r.unit ?? '')}</span></div></div>`;
+          <div class="swipe-row pp-used-single"><span class="pp-used-txt">${descInput(r)} ${who}${photos}</span><input class="pp-used-qty" type="number" inputmode="decimal" step="any" min="0" value="${r.qty ?? ''}" data-pp="used-qty" aria-label="Aantal"><span class="muted">${esc(unitOr(r.unit))}</span></div></div>`;
     }
-    return `<div class="pp-used-one"><div class="pp-used-single"><span>${esc(r.description)} ${who}${photos}</span><b>${fmtQty(Number(r.qty) || 0)}</b><span class="muted">${esc(r.unit ?? '')}</span></div></div>`;
+    return `<div class="pp-used-one"><div class="pp-used-single"><span>${esc(r.description)} ${who}${photos}</span><b>${fmtQty(Number(r.qty) || 0)}</b><span class="muted">${esc(unitOr(r.unit))}</span></div></div>`;
   };
   return `<div class="pp-used-list">${[...days.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([date, list]) =>
     `<h4 class="pp-used-day">${esc(fmtDate(date, { weekday: 'long', day: 'numeric', month: 'short', year: date.slice(0, 4) === today().slice(0, 4) ? undefined : 'numeric' }))}</h4>`

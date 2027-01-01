@@ -23,6 +23,9 @@ export const hasWords = (text, words) => {
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+/** Eerste echte eenheid van de gegeven waarden; niets ingevuld (of enkel een cijfer of streepje) = "st" */
+export const unitOr = (...units) => units.map((u) => String(u ?? '').trim()).find((u) => /[a-z²³%]/i.test(u)) ?? 'st';
+
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 let toastTimer;
